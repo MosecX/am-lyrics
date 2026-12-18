@@ -312,15 +312,8 @@ export function getCharacterFrames(
   glyphRelX?: number,
 ): MotionFrame[] {
   const hold = (2 * duration) / count;
-  const response = cjk
-    ? Math.min(2.0, duration)
-    : Math.min(2.2, duration * 1.2);
-  const baseFactor = Math.max(0, Math.min(duration * 0.9, 1));
-  // Atenuación extra para palabras muy breves: evitan que se vean exageradas
-  const briefAttenuation = cjk
-    ? 1
-    : Math.max(0.25, Math.min(duration / 0.5, 1));
-  const emphasis = cjk ? 0 : 0.8 * baseFactor * briefAttenuation;
+  const response = Math.min(3, duration);
+  const emphasis = cjk ? 0 : Math.max(0, Math.min(duration - 1, 1));
   const spanDuration = Math.max(hold + response * 2, cjk ? 3 : 0);
   let glyphKey: number | string = 0;
   if (emphasis) {
@@ -346,13 +339,13 @@ export function getCharacterFrames(
         ? 0
         : springProgress(time, response) *
           (1 - springProgress(time - hold, response));
-      const x = baseRelX * 0.08 * emphasis * envelope * metrics.lift;
-      const lift = 1.4 * emphasis * envelope;
+      const x = baseRelX * 0.14 * emphasis * envelope * metrics.lift;
+      const lift = 2.0 * emphasis * envelope;
       return {
         offset: frame / sampleCount,
         x,
         y: 0.92 * metrics.rise * rise - lift * metrics.lift,
-        scale: 1 + 0.06 * emphasis * envelope,
+        scale: 1 + 0.14 * emphasis * envelope,
       };
     });
     // Bound scale error in pixels too, allowing for a glyph's full ink height.

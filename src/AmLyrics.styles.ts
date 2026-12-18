@@ -1662,13 +1662,6 @@ export const lyricsStyles = css`
     transition: opacity 200ms ease-out !important;
   }
 
-  /* Keep line-synced highlighted after line becomes inactive */
-  .lyrics-syllable.line-synced.finished {
-    opacity: 1;
-    color: var(--lyplus-lyrics-palette) !important;
-    background: transparent !important;
-  }
-
   .lyrics-line:is(.active, .pre-active) .lyrics-syllable.line-synced {
     opacity: 1;
   }

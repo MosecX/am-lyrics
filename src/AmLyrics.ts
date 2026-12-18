@@ -1,77 +1,16 @@
-import { html, LitElement, nothing, svg } from 'lit';
+import { css, html, LitElement, svg } from 'lit';
 import { property, query, state } from 'lit/decorators.js';
-import { keyed } from 'lit/directives/keyed.js';
-import { lyricsStyles } from './AmLyrics.styles.js';
-import {
-  createBackgroundVocalFrames,
-  createLineSpringFrames,
-  createSecondaryTrackRevealFrames,
-  createTouchSpringFrames,
-  createWordGlowFrames,
-  createWordReflowFrames,
-  getCharacterFrames,
-  getLineChangeLookAheadMs,
-  getMotionMetrics,
-  getNormalWordFrames,
-  getSbsLineSpringParams,
-  getSpringSettlingDurationMs,
-  NORMAL_WORD_SPRING_DURATION_MS,
-  sampleSpring,
-} from './LyricMotion.js';
-import type { MotionMetrics } from './LyricMotion.js';
-import {
-  createInstrumentalMotion,
-  findInstrumentalGaps,
-  INSTRUMENTAL_THRESHOLD_MS,
-  GAP_COLLAPSE_LEAD_MS,
-  GAP_EXIT_LEAD_MS,
-  GAP_EXIT_TRAIL_MS,
-} from './InstrumentalMotion.js';
-import type {
-  InstrumentalGap,
-  InstrumentalMotion,
-} from './InstrumentalMotion.js';
 import { GoogleService } from './GoogleService.js';
-import { secondsToMs } from './LyricsSources.js';
-import {
-  buildSpicyCacheKeys,
-  fetchSpicyLyricsViaSdk,
-  getCachedSpicyLyrics,
-  isSpicyDisabled,
-  isSpicyVerified,
-  waitForSpicyOrChallengeYield,
-} from './SpicyLyricsClient.js';
-import type {
-  LyricsContributor,
-  LyricsLine,
-  LyricsSourceResult as YouLyPlusLyricsResult,
-  Syllable,
-  TransliterationToken,
-} from './LyricsSources.js';
 
-const VERSION = '1.11.2';
-const SPICY_LYRICS_CLIENT_KEY =
-  'sl_pk_zC3j1Se73z8vI4fD8e6NKO-BlAsCQ0J9SvStRWQHZRM';
-const SPOTIFY_TOKEN_URL =
-  'https://flxgjwpkztgpdywkgckk.supabase.co/functions/v1/spotify-token';
-const FETCH_TIMEOUT_MS = 8000; // Default timeout for lyrics fetch requests
-const LRC_RED_TIMEOUT_MS = 3000;
-const BINIMUM_LOOKUP_TIMEOUT_MS = 3000;
+const VERSION = '1.5.1';
+const INSTRUMENTAL_THRESHOLD_MS = 7000; // Show dots for gaps >= 7s
+const FETCH_TIMEOUT_MS = 8000; // Timeout for all lyrics fetch requests
 const SEEK_THRESHOLD_MS = 500;
 const SCROLL_ANIMATION_DURATION_MS = 350;
-const FINISH_LINE_ANIMATION_DURATION_MS = 250;
-const MAX_END_TIME_OFFSET_MS = 280;
-const BACKGROUND_EXIT_DURATION_MS = 250;
-const BACKGROUND_CARRY_MIN_OVERLAP_MS = 800;
-const USER_SCROLL_RESUME_DELAY_MS = 3000;
-const LINE_TAP_SETTLE_MS = 1000;
-const LINE_TAP_PROGRESS_FREEZE_MS = 100;
-const BASE_WIPE_GRADIENT_EM = 0.75;
-const CJK_WIPE_GRADIENT_EM = 0.3;
-const LONG_WORD_WIPE_EXTRA_EM = 0.45;
-const LONG_WORD_WIPE_EXTRA_RATIO = 0.35;
-const WORD_WIPE_LOOKAHEAD_MS = 500;
-const CONTINUOUS_WIPE_MAX_GAP_MS = 50;
+const GAP_PULSE_DURATION_MS = 4000;
+const GAP_PULSE_CYCLE_MS = GAP_PULSE_DURATION_MS * 2;
+const GAP_EXIT_LEAD_MS = 600;
+const GAP_MIN_SCALE = 0.85;
 
 /**
  * Fetch with an automatic timeout via AbortSignal.
@@ -101,51 +40,27 @@ const DEFAULT_KPOE_SOURCE_ORDER =
 
 const GENIUS_WORKER_URL = 'https://fetch-genius.samidy.workers.dev/';
 
-interface WordWipe {
-  words: HTMLElement[];
-  syllables: HTMLElement[];
-  fragments: Array<{
-    element: HTMLElement;
-    width: number;
-    offset: number;
-    fontSize: number;
-    padding: number;
-  }>;
-  segments: Array<{ start: number; end: number; width: number }>;
-  width: number;
-  count: number;
-  cjk: boolean;
-  fontSize: number;
-  feather: number;
-  firstSegmentCount: number;
-  start: number;
-  end: number;
-  visualEnd: number;
-  rtl: boolean;
-  animations: Animation[];
-  epoch: number;
-  startTip?: number;
-  endTip?: number;
-  preTipStart?: number;
-  preTipEnd?: number;
-  tailStart?: number;
-  prepared: boolean;
-  settled: boolean;
+interface Syllable {
+  text: string;
+  part: boolean;
+  timestamp: number;
+  endtime: number;
+  romanizedText?: string;
+  lineSynced?: boolean; // New flag for line-synced lyrics
 }
 
-interface NormalWordMotion {
-  targets: HTMLElement[];
-  animations: Animation[];
-  start: number;
-  settled: boolean;
-  rise: number;
-}
-
-interface LyricLayout {
-  tops: Map<HTMLElement, number>;
-  contents: Map<HTMLElement, number>;
-  words?: Map<HTMLElement, { left: number; top: number }>;
-  scrollTop: number;
+interface LyricsLine {
+  text: Syllable[];
+  background: boolean;
+  backgroundText: Syllable[];
+  oppositeTurn: boolean;
+  timestamp: number;
+  endtime: number;
+  isWordSynced?: boolean;
+  alignment?: 'start' | 'end';
+  songPart?: string;
+  romanizedText?: string;
+  translation?: string;
 }
 
 interface SongMetadata {
@@ -164,7 +79,6 @@ interface SongCatalogResult {
   songwriters?: string;
   id?: {
     appleMusic?: string;
-    spotify?: string;
     [key: string]: unknown;
   };
   isrc?: string;
@@ -176,16 +90,1448 @@ interface ParsedQueryMetadata {
   album?: string;
 }
 
+interface YouLyPlusLyricsResult {
+  lines: LyricsLine[];
+  source: string;
+  songwriters?: string;
+}
+
 interface ResolvedMetadata {
   metadata?: SongMetadata;
   appleId?: string;
   appleSong?: any;
   catalogIsrc?: string;
-  spotifyId?: string;
 }
 
 export class AmLyrics extends LitElement {
-  static styles = lyricsStyles;
+  static styles = css`
+    /* ==========================================================================
+       YOULYPLUS-INSPIRED STYLING - Design Tokens & Variables
+       ========================================================================== */
+    :host {
+      --lyplus-lyrics-palette: var(
+        --am-lyrics-highlight-color,
+        var(--highlight-color, #ffffff)
+      );
+      --lyplus-text-primary: var(--lyplus-lyrics-palette);
+      /* Use color-mix with the text color rather than just opacity so it adapts */
+      --lyplus-text-secondary: color-mix(
+        in srgb,
+        var(--lyplus-lyrics-palette),
+        transparent 45%
+      );
+
+      --lyplus-padding-base: 1em;
+      --lyplus-padding-line: 10px;
+      --lyplus-padding-gap: 0.3em;
+      --lyplus-border-radius-base: 0.6em;
+      --lyplus-gap-dot-size: 0.4em;
+      --lyplus-gap-dot-margin: 0.08em;
+
+      --lyplus-font-size-base: 32px;
+      --lyplus-font-size-base-grow: 24.5;
+      --lyplus-font-size-subtext: 0.6em;
+      --char-rise-y: calc(-0.035 * var(--lyplus-font-size-base));
+
+      --lyplus-blur-amount: 0.07em;
+      --lyplus-blur-amount-near: 0.035em;
+      --lyplus-fade-gap-timing-function: ease-out;
+
+      --lyrics-scroll-padding-top: 25%;
+
+      display: block;
+      font-family:
+        -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu,
+        Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
+      background: transparent;
+      height: 100%;
+      overflow: hidden;
+      font-weight: bold;
+      color: var(--lyplus-text-primary);
+    }
+
+    /* ==========================================================================
+       CONTAINER & SCROLL BEHAVIOR
+       ========================================================================== */
+    .lyrics-container {
+      padding: 20px;
+      padding-top: 80px;
+      border-radius: 8px;
+      background-color: transparent;
+      width: 100%;
+      height: 100%;
+      max-height: 100vh;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      box-sizing: border-box;
+      scrollbar-width: none;
+      overflow-anchor: none;
+    }
+
+    .lyrics-container::-webkit-scrollbar {
+      display: none;
+    }
+
+    /* Disable transitions during touch-scrolling for 1:1 feedback */
+    .lyrics-container.touch-scrolling .lyrics-line,
+    .lyrics-container.touch-scrolling .lyrics-plus-metadata {
+      transition: none !important;
+      filter: none !important;
+    }
+
+    /* Apply smooth gliding transition for mouse-wheel scrolling */
+    .lyrics-container.wheel-scrolling .lyrics-line {
+      transition: transform 0.3s ease-out !important;
+      filter: none !important;
+    }
+
+    .lyrics-line.scroll-animate {
+      /* Preserve the graceful fade duration; the keyframe handles the
+         transform, so we only need to keep opacity/filter transitions
+         alive without !important overriding the base rule. */
+      transition:
+        opacity 0.7s ease,
+        filter 0.7s ease,
+        transform 0.4s cubic-bezier(0.41, 0, 0.12, 0.99)
+          var(--lyrics-line-delay, 0ms);
+      animation-name: lyrics-scroll;
+      animation-duration: var(--scroll-duration, 400ms);
+      animation-timing-function: cubic-bezier(0.41, 0, 0.12, 0.99);
+      animation-fill-mode: both;
+      animation-delay: var(--lyrics-line-delay, 0ms);
+    }
+
+    .lyrics-container.user-scrolling .lyrics-line {
+      --lyrics-line-delay: 0ms !important;
+      transition-delay: 0ms !important;
+    }
+
+    /* ==========================================================================
+       LYRICS LINE BASE STYLES
+       ========================================================================== */
+    .lyrics-line {
+      padding: var(--lyplus-padding-line);
+      opacity: 0.8;
+      color: var(--lyplus-text-secondary);
+      font-size: var(--lyplus-font-size-base);
+      cursor: pointer;
+      transform-origin: left;
+      /* Graceful 0.7 s fade so the line stays mostly bright while the
+         0.4 s scroll animation runs, then settles into the inactive state. */
+      transition:
+        opacity 0.7s ease,
+        transform 0.4s cubic-bezier(0.41, 0, 0.12, 0.99)
+          var(--lyrics-line-delay, 0ms),
+        filter 0.7s ease;
+      content-visibility: auto;
+      contain: layout style;
+      text-rendering: optimizeLegibility;
+    }
+
+    .lyrics-line:not(.scroll-animate) {
+      animation: none;
+    }
+
+    /* --- Line Container & Vocal Containers --- */
+    .lyrics-line-container {
+      overflow-wrap: break-word;
+      transform-origin: left;
+      transform: translateZ(0);
+      transition:
+        transform 0.7s ease,
+        background-color 0.7s,
+        color 0.7s;
+    }
+
+    .lyrics-line.active .lyrics-line-container,
+    .lyrics-line.pre-active .lyrics-line-container {
+      transform: translateZ(0);
+      transition:
+        transform 0.5s ease,
+        background-color 0.18s,
+        color 0.18s;
+    }
+
+    .main-vocal-container {
+      transform-origin: 5% 50%;
+      margin: 0;
+    }
+
+    .background-vocal-container {
+      max-height: 0;
+      overflow: visible;
+      opacity: 0;
+      font-size: var(--lyplus-font-size-subtext);
+      line-height: 1.15;
+      color: color-mix(in srgb, var(--lyplus-text-secondary) 80%, transparent);
+      /* Fast exit (0.25 s) so bg vocals collapse quickly and feel snappy.
+         The scroll takes ~0.4 s; finishing the collapse first prevents
+         the container from trailing behind the motion. */
+      transition:
+        max-height 250ms cubic-bezier(0.41, 0, 0.12, 0.99),
+        opacity 250ms cubic-bezier(0.41, 0, 0.12, 0.99);
+      margin: 0;
+      pointer-events: none;
+    }
+
+    .background-vocal-wrap {
+      display: block;
+      padding-top: 0;
+      padding-bottom: 0;
+      transition: padding-top 250ms cubic-bezier(0.41, 0, 0.12, 0.99);
+    }
+
+    .lyrics-line.singer-right .background-vocal-container,
+    .lyrics-line.rtl-text .background-vocal-container {
+      margin-left: auto;
+      margin-right: 0;
+    }
+
+    /* Background vocals expand only when .bg-expanded is present.
+       This is separate from .active so bg vocals can collapse immediately
+       while .active stays to keep text white until the scroll passes. */
+    .lyrics-line.bg-expanded .background-vocal-container {
+      max-height: 4em;
+      opacity: 1;
+      /* Slower entry (0.6 s) so bg vocals expand smoothly. */
+      transition:
+        max-height 0.6s ease,
+        opacity 0.6s ease;
+      will-change: max-height, opacity;
+    }
+
+    .lyrics-line.bg-expanded .background-vocal-wrap {
+      padding-top: 0.26em;
+      transition: padding-top 0.6s ease;
+    }
+
+    /* --- Line States & Modifiers --- */
+    .lyrics-line.active {
+      opacity: 1;
+      color: var(--lyplus-text-primary);
+    }
+
+    .lyrics-line.pre-active {
+      opacity: 1;
+    }
+
+    .lyrics-line.persist-highlight {
+      filter: none !important;
+      opacity: 1;
+    }
+
+    .lyrics-line.persist-highlight .lyrics-syllable.finished,
+    .lyrics-line.persist-highlight .lyrics-syllable.finished span.char {
+      transition: none !important;
+    }
+
+    .lyrics-line.singer-right {
+      text-align: end;
+    }
+
+    .lyrics-line.singer-right .lyrics-line-container,
+    .lyrics-line.singer-right .main-vocal-container {
+      transform-origin: right;
+    }
+
+    .lyrics-line.rtl-text {
+      direction: rtl;
+      text-align: right !important;
+      transform-origin: right;
+    }
+
+    .lyrics-line.rtl-text .lyrics-line-container,
+    .lyrics-line.rtl-text .main-vocal-container {
+      transform-origin: right;
+    }
+
+    .lyrics-line.rtl-text .lyrics-romanization-container,
+    .lyrics-line.rtl-text .lyrics-translation-container {
+      text-align: right;
+    }
+
+    /* --- Unsynced (Plain Text) Lyrics Overrides --- */
+    .lyrics-container.is-unsynced .lyrics-line {
+      opacity: 1 !important;
+      color: var(--lyplus-text-primary) !important;
+      filter: none !important;
+      transform: none !important;
+      cursor: default;
+    }
+
+    .lyrics-container.is-unsynced .lyrics-line-container {
+      transform: none !important;
+      background-color: transparent !important;
+    }
+
+    .lyrics-container.is-unsynced .lyrics-syllable {
+      color: var(--lyplus-text-primary) !important;
+      background-color: transparent !important;
+      -webkit-background-clip: unset !important;
+      background-clip: unset !important;
+      -webkit-text-fill-color: unset !important;
+      text-fill-color: unset !important;
+      text-shadow: none !important;
+      filter: none !important;
+      opacity: 1 !important;
+      transform: none !important;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .lyrics-line:hover {
+        filter: none !important;
+        opacity: 1 !important;
+      }
+      .lyrics-container.is-unsynced .lyrics-line:hover {
+        background: transparent !important;
+      }
+    }
+
+    /* --- Blur Effect for Inactive Lines --- */
+    .lyrics-container.blur-inactive-enabled:not(.not-focused)
+      .lyrics-line:not(.active):not(.pre-active):not(.lyrics-gap):not(
+        .persist-highlight
+      ) {
+      filter: blur(var(--lyplus-blur-amount));
+    }
+
+    /* Viewport Virtualization: Strip expensive filters and animations from
+       offscreen lines.  IntersectionObserver toggles this class. */
+    .lyrics-line.far-line {
+      filter: none !important;
+      will-change: auto !important;
+      animation: none !important;
+    }
+
+    .lyrics-container.blur-inactive-enabled:not(.not-focused)
+      .lyrics-line.post-active-line:not(.lyrics-gap):not(.active):not(
+        .pre-active
+      ):not(.persist-highlight),
+    .lyrics-container.blur-inactive-enabled:not(.not-focused)
+      .lyrics-line.next-active-line:not(.lyrics-gap):not(.active):not(
+        .pre-active
+      ):not(.persist-highlight),
+    .lyrics-container.blur-inactive-enabled:not(.not-focused)
+      .lyrics-line.lyrics-activest:not(.active):not(.lyrics-gap):not(
+        .pre-active
+      ):not(.persist-highlight) {
+      filter: blur(var(--lyplus-blur-amount-near));
+    }
+
+    /* Unblur all lines when user is scrolling */
+    .lyrics-container.user-scrolling .lyrics-line {
+      transition: none !important;
+      filter: none !important;
+      opacity: 0.8 !important;
+    }
+
+    /* Unblur early for pre-active lines */
+    .lyrics-container.blur-inactive-enabled .lyrics-line.pre-active {
+      filter: blur(0px) !important;
+      opacity: 1;
+    }
+
+    /* ==========================================================================
+       WORD & SYLLABLE STYLES
+       ========================================================================== */
+    .lyrics-word:not(.allow-break) {
+      display: inline-block;
+      vertical-align: baseline;
+      white-space: nowrap;
+    }
+
+    .lyrics-word.allow-break {
+      display: inline;
+    }
+
+    .lyrics-word.char-rise {
+      display: inline-block;
+      vertical-align: baseline;
+      white-space: nowrap;
+    }
+
+    .lyrics-word.char-rise.allow-break {
+      display: inline;
+      white-space: normal;
+    }
+
+    .lyrics-syllable-wrap {
+      display: inline;
+    }
+
+    .lyrics-syllable-wrap.has-transliteration {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: start;
+    }
+
+    .lyrics-syllable {
+      display: inline-block;
+      vertical-align: baseline;
+      color: transparent;
+      background-color: var(--lyplus-text-secondary);
+      white-space: pre-wrap;
+      font-variant-ligatures: none;
+      font-feature-settings: 'liga' 0;
+      background-clip: text;
+      -webkit-background-clip: text;
+      transition:
+        color 0.7s,
+        background-color 0.7s,
+        transform 0.7s ease;
+    }
+
+    /* --- Syllable States --- */
+    .lyrics-syllable.finished {
+      background-color: var(--lyplus-text-primary);
+      /* Unified transition: transform keeps its 1s glow decay, while
+         background-color and color fade at 0.7s so everything dims
+         together when the line becomes inactive. */
+      transition:
+        transform 1s ease,
+        background-color 0.7s ease,
+        color 0.7s ease;
+    }
+
+    .lyrics-syllable.finished.has-chars {
+      background-color: transparent;
+    }
+
+    .lyrics-line.active:not(.lyrics-gap) .lyrics-syllable {
+      transition:
+        transform 1s ease,
+        background-color 0.5s,
+        color 0.5s;
+    }
+
+    /* --- Wipe Highlight Effect --- */
+    .lyrics-line.active:not(.lyrics-gap) .lyrics-syllable.highlight.no-chars,
+    .lyrics-line.active:not(.lyrics-gap)
+      .lyrics-syllable.pre-highlight.no-chars {
+      background-repeat: no-repeat;
+      background-image:
+        linear-gradient(
+          90deg,
+          #ffffff00 0%,
+          var(--lyplus-text-primary, #fff) 50%,
+          #0000 100%
+        ),
+        linear-gradient(
+          90deg,
+          var(--lyplus-text-primary, #fff) 100%,
+          #0000 100%
+        );
+      background-size:
+        0.5em 100%,
+        0% 100%;
+      background-position:
+        -0.5em 0%,
+        -0.25em 0%;
+    }
+
+    .lyrics-line.active:not(.lyrics-gap) .lyrics-syllable.highlight.rtl-text,
+    .lyrics-line.active:not(.lyrics-gap)
+      .lyrics-syllable.pre-highlight.rtl-text {
+      direction: rtl;
+      background-image:
+        linear-gradient(
+          -90deg,
+          var(--lyplus-text-primary) 0%,
+          transparent 100%
+        ),
+        linear-gradient(
+          -90deg,
+          var(--lyplus-text-primary) 100%,
+          transparent 100%
+        );
+      background-position:
+        calc(100% + 0.5em) 0%,
+        right 0%;
+    }
+
+    /* Background vocals: muted gray wipe instead of white.
+       Must match specificity of the main .active .highlight rule (0,3,1). */
+    .lyrics-line.active
+      .background-vocal-container
+      .lyrics-syllable.highlight.no-chars,
+    .lyrics-line.active
+      .background-vocal-container
+      .lyrics-syllable.pre-highlight.no-chars,
+    .lyrics-line.pre-active
+      .background-vocal-container
+      .lyrics-syllable.highlight.no-chars,
+    .lyrics-line.pre-active
+      .background-vocal-container
+      .lyrics-syllable.pre-highlight.no-chars {
+      background-image:
+        linear-gradient(
+          90deg,
+          #ffffff00 0%,
+          color-mix(in srgb, var(--lyplus-text-primary, #fff) 50%, #888888) 50%,
+          #0000 100%
+        ),
+        linear-gradient(
+          90deg,
+          color-mix(in srgb, var(--lyplus-text-primary, #fff) 50%, #888888) 100%,
+          #0000 100%
+        );
+    }
+
+    .lyrics-line.active
+      .background-vocal-container
+      .lyrics-syllable.highlight.rtl-text,
+    .lyrics-line.active
+      .background-vocal-container
+      .lyrics-syllable.pre-highlight.rtl-text,
+    .lyrics-line.pre-active
+      .background-vocal-container
+      .lyrics-syllable.highlight.rtl-text,
+    .lyrics-line.pre-active
+      .background-vocal-container
+      .lyrics-syllable.pre-highlight.rtl-text {
+      background-image:
+        linear-gradient(
+          -90deg,
+          color-mix(in srgb, var(--lyplus-text-primary) 50%, #888888) 0%,
+          transparent 100%
+        ),
+        linear-gradient(
+          -90deg,
+          color-mix(in srgb, var(--lyplus-text-primary) 50%, #888888) 100%,
+          transparent 100%
+        );
+    }
+
+    /* Non-growable words float up with a gentle curve */
+    .lyrics-line.active:not(.lyrics-gap)
+      .lyrics-word:not(.growable)
+      .lyrics-syllable.highlight {
+      transform: translate3d(0, var(--char-rise-y, -1.12px), 0);
+    }
+
+    .lyrics-line.persist-highlight:not(.lyrics-gap)
+      .lyrics-word:not(.growable)
+      .lyrics-syllable.finished {
+      transform: translate3d(0, var(--char-rise-y, -1.12px), 0);
+    }
+
+    .lyrics-word.growable .lyrics-syllable.cleanup .char {
+      transform: translate3d(0, var(--char-rise-y, -1.12px), 0);
+    }
+
+    .lyrics-word.char-rise .lyrics-syllable.cleanup .char {
+      transform: translate3d(0, var(--char-rise-y, -1.12px), 0);
+    }
+
+    .lyrics-line.persist-highlight
+      .lyrics-word.growable
+      .lyrics-syllable.finished
+      .char,
+    .lyrics-line.persist-highlight
+      .lyrics-word.char-rise
+      .lyrics-syllable.finished
+      .char {
+      transform: translate3d(0, var(--char-rise-y, -1.12px), 0);
+    }
+
+    /* Background vocal overrides — placed AFTER main rules so they win
+       on equal specificity. */
+    .background-vocal-container .lyrics-syllable {
+      background-color: color-mix(
+        in srgb,
+        var(--lyplus-text-secondary) 50%,
+        #888888
+      );
+    }
+
+    .lyrics-line.active:not(.lyrics-gap)
+      .background-vocal-container
+      .lyrics-syllable.finished,
+    .lyrics-line.pre-active
+      .background-vocal-container
+      .lyrics-syllable.finished {
+      background-color: color-mix(
+        in srgb,
+        var(--lyplus-text-primary) 50%,
+        #888888
+      );
+    }
+
+    .background-vocal-container .lyrics-syllable.line-synced {
+      color: color-mix(
+        in srgb,
+        var(--lyplus-text-secondary) 50%,
+        #888888
+      ) !important;
+    }
+
+    .lyrics-line.active:not(.lyrics-gap)
+      .background-vocal-container
+      .lyrics-syllable.line-synced,
+    .lyrics-line.pre-active
+      .background-vocal-container
+      .lyrics-syllable.line-synced {
+      color: color-mix(
+        in srgb,
+        var(--lyplus-text-primary) 50%,
+        #888888
+      ) !important;
+    }
+
+    .lyrics-line.active:not(.lyrics-gap)
+      .background-vocal-container
+      .lyrics-syllable.line-synced.finished,
+    .lyrics-line.pre-active
+      .background-vocal-container
+      .lyrics-syllable.line-synced.finished {
+      color: color-mix(
+        in srgb,
+        var(--lyplus-text-primary) 50%,
+        #888888
+      ) !important;
+    }
+
+    .lyrics-syllable.pre-highlight {
+      animation-name: pre-wipe-universal;
+      animation-duration: var(--pre-wipe-duration);
+      animation-delay: var(--pre-wipe-delay);
+      animation-timing-function: linear;
+      animation-fill-mode: forwards;
+    }
+
+    .lyrics-syllable.pre-highlight.rtl-text {
+      animation-name: pre-wipe-universal-rtl;
+    }
+
+    .lyrics-syllable.transliteration {
+      font-size: var(--lyplus-font-size-subtext);
+      white-space: pre-wrap;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    /* Syllable with chars: make syllable transparent, chars handle color */
+    .lyrics-line .lyrics-syllable.has-chars:not(.finished) {
+      background-color: transparent;
+      color: transparent;
+    }
+
+    .lyrics-syllable span.char {
+      display: inline-block;
+      background-color: var(--lyplus-text-secondary);
+      white-space: break-spaces;
+      font-variant-ligatures: none;
+      font-feature-settings: 'liga' 0;
+      background-clip: text;
+      -webkit-background-clip: text;
+      backface-visibility: hidden;
+      transition:
+        color 0.7s,
+        background-color 0.7s,
+        transform 0.7s ease;
+    }
+
+    .lyrics-syllable.finished span.char {
+      background-color: var(--lyplus-text-primary);
+      transition:
+        color 0.7s,
+        background-color 0.7s,
+        transform 0.7s ease;
+    }
+
+    /* Active char spans: structural only, wipe animation sets gradient */
+    .lyrics-line.active .lyrics-syllable span.char {
+      background-clip: text;
+      -webkit-background-clip: text;
+      background-repeat: no-repeat;
+      background-image:
+        linear-gradient(
+          90deg,
+          #ffffff00 0%,
+          var(--lyplus-text-primary, #fff) 50%,
+          #0000 100%
+        ),
+        linear-gradient(
+          90deg,
+          var(--lyplus-text-primary, #fff) 100%,
+          #0000 100%
+        );
+      background-size:
+        0.5em 100%,
+        0% 100%;
+      background-position:
+        -0.5em 0%,
+        -0.25em 0%;
+      transform-origin: 50% 80%;
+      transition:
+        transform 0.7s ease,
+        color 0.18s;
+    }
+
+    .lyrics-line.active .lyrics-syllable span.char.highlight {
+      background-image:
+        linear-gradient(
+          -90deg,
+          var(--lyplus-text-primary, #fff) 0%,
+          #0000 100%
+        ),
+        linear-gradient(
+          -90deg,
+          var(--lyplus-text-primary, #fff) 100%,
+          #0000 100%
+        );
+      background-position:
+        calc(100% + 0.5em) 0%,
+        calc(100% + 0.25em) 0%;
+    }
+
+    .lyrics-line.active .lyrics-syllable.pre-highlight span.char {
+      background-image:
+        linear-gradient(
+          90deg,
+          #ffffff00 0%,
+          var(--lyplus-text-primary, #fff) 50%,
+          #0000 100%
+        ),
+        linear-gradient(
+          90deg,
+          var(--lyplus-text-primary, #fff) 100%,
+          #0000 100%
+        );
+      background-size:
+        0.75em 100%,
+        0% 100%;
+      background-position:
+        -0.85em 0%,
+        -0.25em 0%;
+    }
+
+    /* ==========================================================================
+       INSTRUMENTAL GAP STYLES
+       ========================================================================== */
+    .lyrics-gap {
+      max-height: 1.6em;
+      padding: var(--lyplus-padding-gap);
+      overflow: visible;
+      opacity: 0;
+      box-sizing: content-box;
+      background-clip: unset;
+      transform-origin: top;
+      content-visibility: visible !important;
+      contain: none !important;
+      transition:
+        opacity 160ms ease-out,
+        transform var(--scroll-duration, 280ms) var(--lyrics-line-delay, 0ms);
+    }
+
+    .lyrics-gap.active {
+      opacity: 1;
+      transition:
+        opacity 160ms ease-out,
+        transform var(--scroll-duration, 280ms);
+    }
+
+    /* Exiting state: quickly collapse width and height so dots don't distort page, or remove max-height transition */
+    .lyrics-gap.gap-exiting {
+      opacity: 1;
+    }
+
+    .lyrics-gap .main-vocal-container {
+      transform: translateY(-25%) scale(1);
+      transition: transform 400ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .lyrics-gap:not(.active):not(.gap-exiting) .main-vocal-container {
+      transform: translateY(-25%) scale(0);
+    }
+
+    /* Pulse — must come BEFORE .gap-exiting so exiting wins via specificity+order */
+    .lyrics-gap.active .main-vocal-container {
+      animation: gap-loop var(--gap-pulse-duration, 4000ms) ease-in-out infinite
+        alternate;
+      animation-delay: var(--gap-loop-delay, 0ms);
+    }
+
+    /* Jump animation plays during exit — disable transition so animation wins.
+       Placed AFTER .active so it wins when both classes are present briefly. */
+    .lyrics-gap.gap-exiting .main-vocal-container {
+      animation: gap-ended var(--gap-exit-duration, 360ms)
+        cubic-bezier(0.33, 1, 0.68, 1) forwards;
+      transition: none !important;
+    }
+
+    .lyrics-gap .lyrics-syllable {
+      display: inline-block;
+      width: var(--lyplus-gap-dot-size);
+      height: var(--lyplus-gap-dot-size);
+      background-color: var(--lyplus-text-primary);
+      border-radius: 50%;
+      margin: 0 var(--lyplus-gap-dot-margin);
+    }
+
+    /* Line-synced lyrics should fade in instantly/quickly instead of wiping */
+    .lyrics-syllable.line-synced {
+      background: transparent !important;
+      color: var(--lyplus-text-secondary) !important;
+    }
+
+    .lyrics-line.active .lyrics-syllable.line-synced {
+      animation: fade-in-line 0.2s ease-out forwards !important;
+      color: var(--lyplus-text-primary) !important;
+    }
+
+    .lyrics-line.pre-active .lyrics-syllable.line-synced {
+      animation: fade-in-line 0.14s ease-out forwards !important;
+      color: var(--lyplus-text-primary) !important;
+    }
+
+    .lyrics-line.active .lyrics-syllable.line-synced span.char,
+    .lyrics-line.pre-active .lyrics-syllable.line-synced span.char {
+      background-image: none !important;
+      background-color: var(--lyplus-text-primary) !important;
+      transition: background-color 120ms ease-out !important;
+    }
+
+    @keyframes fade-in-line {
+      from {
+        opacity: 0.5;
+        color: var(--lyplus-text-secondary);
+      }
+      to {
+        opacity: 1;
+        color: var(--lyplus-lyrics-palette);
+      }
+    }
+
+    .lyrics-gap .lyrics-syllable {
+      background-color: var(--lyplus-text-secondary);
+      background-clip: unset;
+    }
+
+    .lyrics-gap.active .lyrics-syllable.finished,
+    .lyrics-gap.gap-exiting .lyrics-syllable.finished,
+    .lyrics-gap:not(.active):not(.gap-exiting).post-active-line
+      .lyrics-syllable,
+    .lyrics-gap:not(.active):not(.gap-exiting).lyrics-activest
+      .lyrics-syllable {
+      background-color: var(--lyplus-text-primary);
+      animation: none !important;
+      opacity: 1;
+    }
+
+    /* ==========================================================================
+       METADATA & FOOTER STYLES
+       ========================================================================== */
+    .lyrics-plus-metadata {
+      display: block;
+      position: relative;
+      box-sizing: border-box;
+      font-weight: normal;
+      transform: translateY(var(--lyrics-scroll-offset, 0px));
+      transition:
+        opacity 0.3s ease,
+        transform 0.6s cubic-bezier(0.23, 1, 0.32, 1)
+          var(--lyrics-line-delay, 0ms),
+        filter 0.3s ease;
+    }
+
+    .lyrics-plus-empty {
+      display: block;
+      height: 100vh;
+      transform: translateY(var(--lyrics-scroll-offset, 0px));
+    }
+
+    .lyrics-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      text-align: left;
+      font-size: calc(var(--lyplus-font-size-base) * 0.5);
+      color: var(--lyplus-text-secondary);
+      padding: 20px 0 50vh 0;
+      margin-top: 10px;
+      font-weight: 400;
+      opacity: 0.8;
+      transition:
+        opacity 0.3s ease,
+        transform 0.5s cubic-bezier(0.41, 0, 0.12, 0.99),
+        filter 0.3s ease;
+      transform-origin: left;
+    }
+
+    .lyrics-footer.lyrics-line {
+      font-size: calc(var(--lyplus-font-size-base) * 0.5);
+      padding: 20px var(--lyplus-padding-line) 50vh var(--lyplus-padding-line);
+      margin-top: 0;
+    }
+
+    .lyrics-footer.active {
+      opacity: 1;
+      color: rgba(255, 255, 255, 0.5); /* Grey instead of primary */
+    }
+
+    .lyrics-footer.scroll-animate {
+      transition: none !important;
+      animation-name: lyrics-scroll;
+      animation-duration: var(--scroll-duration, 280ms);
+      animation-timing-function: cubic-bezier(0.41, 0, 0.12, 0.99);
+      animation-fill-mode: both;
+      animation-delay: var(--lyrics-line-delay, 0ms);
+    }
+
+    .lyrics-container.blur-inactive-enabled:not(.not-focused)
+      .lyrics-footer:not(.active) {
+      filter: blur(var(--lyplus-blur-amount));
+      opacity: 0.5;
+    }
+
+    .lyrics-container.user-scrolling .lyrics-footer {
+      transition: none !important;
+      filter: none !important;
+      opacity: 0.8 !important;
+    }
+
+    .lyrics-footer p {
+      margin: 5px 0;
+    }
+
+    .lyrics-footer a {
+      color: var(--lyplus-text-primary); /* Stand out using primary color */
+      text-underline-offset: 2px;
+      opacity: 0.8;
+      transition: opacity 0.2s;
+    }
+
+    .lyrics-footer a:hover {
+      opacity: 1;
+    }
+
+    .footer-content {
+      display: flex;
+      align-items: flex-start;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .footer-controls {
+      display: flex;
+      align-items: center;
+    }
+
+    /* ==========================================================================
+       HEADER & CONTROLS
+       ========================================================================== */
+    .lyrics-header {
+      display: flex;
+      padding: 10px 0;
+      margin-bottom: 10px;
+      gap: 10px;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .lyrics-header .download-button {
+      background: none;
+      border: none;
+      cursor: pointer;
+      color: #aaa;
+      padding: 0;
+      margin-left: 10px;
+      vertical-align: middle;
+      display: inline-flex;
+      align-items: center;
+      font-family: inherit;
+    }
+
+    .lyrics-header .download-button:hover {
+      color: rgba(255, 255, 255, 0.9);
+    }
+
+    .header-controls {
+      display: flex;
+      gap: 8px;
+    }
+
+    .download-controls {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .control-button {
+      background: transparent;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      border-radius: 4px;
+      padding: 2px 8px;
+      font-size: 0.8em;
+      color: rgba(255, 255, 255, 0.6);
+      cursor: pointer;
+      transition: all 0.2s;
+      font-weight: normal;
+    }
+
+    .control-button:hover {
+      color: rgba(255, 255, 255, 0.9);
+      border-color: rgba(255, 255, 255, 0.5);
+    }
+
+    .control-button.active {
+      background-color: var(--lyplus-text-primary);
+      border-color: var(--lyplus-text-primary);
+      color: #000;
+    }
+
+    .format-select {
+      background: transparent;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      border-radius: 4px;
+      color: rgba(255, 255, 255, 0.6);
+      font-size: 0.8em;
+      margin-left: 10px;
+      padding: 2px 5px;
+      cursor: pointer;
+      font-weight: normal;
+      font-family: inherit;
+    }
+
+    .format-select:hover {
+      color: rgba(255, 255, 255, 0.9);
+      border-color: rgba(255, 255, 255, 0.5);
+    }
+
+    .format-select option {
+      background: #1a1a1a;
+      color: #fff;
+    }
+
+    /* ==========================================================================
+       TRANSLATION & ROMANIZATION
+       ========================================================================== */
+    .lyrics-translation-container,
+    .lyrics-romanization-container {
+      padding-top: 0.2em;
+      opacity: 0.8;
+      font-size: var(--lyplus-font-size-subtext);
+      overflow-wrap: break-word;
+      pointer-events: none;
+      user-select: none;
+      transition:
+        opacity 0.3s ease,
+        color 0.3s;
+      font-weight: normal;
+    }
+
+    .lyrics-romanization-container {
+      direction: ltr !important;
+    }
+
+    .lyrics-romanization-container.rtl-text {
+      direction: rtl !important;
+      text-align: right;
+    }
+
+    .lyrics-romanization-container .lyrics-syllable {
+      white-space: pre-wrap;
+    }
+
+    .lyrics-translation-container {
+      opacity: 0.5;
+    }
+
+    .main-line-wrapper.small {
+      font-size: 0.5em;
+      opacity: 0.8;
+      display: block;
+      margin-bottom: 0px;
+    }
+
+    .translation-line {
+      font-size: 1em;
+      font-weight: bold;
+      display: block;
+      margin-top: 0px;
+      line-height: 1.1;
+    }
+
+    .romanized-line {
+      font-size: 0.5em;
+      color: rgba(255, 255, 255, 0.5);
+      display: block;
+      margin-top: 2px;
+      font-weight: normal;
+    }
+
+    /* ==========================================================================
+       SKELETON LOADING
+       ========================================================================== */
+    @keyframes skeleton-loading {
+      0% {
+        background-color: rgba(255, 255, 255, 0.1);
+      }
+      100% {
+        background-color: rgba(255, 255, 255, 0.2);
+      }
+    }
+
+    .skeleton-line {
+      height: 2.5em;
+      margin: 20px 0;
+      border-radius: 8px;
+      animation: skeleton-loading 1s linear infinite alternate;
+      opacity: 0.7;
+      width: 60%;
+    }
+
+    .skeleton-line:nth-child(even) {
+      width: 80%;
+    }
+    .skeleton-line:nth-child(3n) {
+      width: 50%;
+    }
+    .skeleton-line:nth-child(5n) {
+      width: 70%;
+    }
+
+    .no-lyrics {
+      color: rgba(255, 255, 255, 0.5);
+      font-size: 1.2em;
+      text-align: center;
+      padding: 2em;
+      font-weight: normal;
+    }
+
+    /* ==========================================================================
+       KEYFRAME ANIMATIONS
+       ========================================================================== */
+
+    /* Wipe animation for syllables */
+    @keyframes wipe {
+      from {
+        background-size:
+          0.75em 100%,
+          0% 100%;
+        background-position:
+          -0.375em 0%,
+          left;
+      }
+      to {
+        background-size:
+          0.75em 100%,
+          100% 100%;
+        background-position:
+          calc(100% + 0.375em) 0%,
+          left;
+      }
+    }
+
+    @keyframes start-wipe {
+      0% {
+        background-size:
+          0.75em 100%,
+          0% 100%;
+        background-position:
+          -0.75em 0%,
+          -0.375em 0%;
+      }
+      100% {
+        background-size:
+          0.75em 100%,
+          100% 100%;
+        background-position:
+          calc(100% + 0.375em) 0%,
+          left;
+      }
+    }
+
+    @keyframes wipe-rtl {
+      from {
+        background-size:
+          0.75em 100%,
+          0% 100%;
+        background-position:
+          calc(100% + 0.375em) 0%,
+          calc(100% + 0.36em) 0%;
+      }
+      to {
+        background-size:
+          0.75em 100%,
+          100% 100%;
+        background-position:
+          -0.75em 0%,
+          right 0%;
+      }
+    }
+
+    @keyframes start-wipe-rtl {
+      0% {
+        background-size:
+          0.75em 100%,
+          0% 100%;
+        background-position:
+          calc(100% + 0.75em) 0%,
+          calc(100% + 0.5em) 0%;
+      }
+      100% {
+        background-size:
+          0.75em 100%,
+          100% 100%;
+        background-position:
+          -0.75em 0%,
+          right 0%;
+      }
+    }
+
+    @keyframes pre-wipe-universal {
+      from {
+        background-size:
+          0.75em 100%,
+          0% 100%;
+        background-position:
+          -0.75em 0%,
+          left;
+      }
+      to {
+        background-size:
+          0.75em 100%,
+          0% 100%;
+        background-position:
+          -0.375em 0%,
+          left;
+      }
+    }
+
+    @keyframes pre-wipe-universal-rtl {
+      from {
+        background-size:
+          0.75em 100%,
+          0% 100%;
+        background-position:
+          calc(100% + 0.75em) 0%,
+          right 0%;
+      }
+      to {
+        background-size:
+          0.75em 100%,
+          0% 100%;
+        background-position:
+          calc(100% + 0.375em) 0%,
+          right 0%;
+      }
+    }
+
+    @keyframes pre-wipe-char {
+      from {
+        background-size:
+          0.75em 100%,
+          0% 100%;
+        background-position:
+          -0.75em 0%,
+          left;
+      }
+      to {
+        background-size:
+          0.75em 100%,
+          0% 100%;
+        background-position:
+          -0.375em 0%,
+          left;
+      }
+    }
+
+    /* Gap dot animations */
+    @keyframes gap-loop {
+      from {
+        transform: translateY(-25%) scale(1.12);
+      }
+      to {
+        transform: translateY(-25%) scale(var(--gap-exit-scale, 0.85));
+      }
+    }
+
+    @keyframes gap-ended {
+      0% {
+        transform: translateY(-25%) scale(var(--gap-exit-scale, 0.85));
+      }
+      35% {
+        transform: translateY(-25%) scale(1.2);
+      }
+      100% {
+        transform: translateY(-25%) scale(0);
+      }
+    }
+
+    @keyframes fade-gap {
+      from {
+        background-color: var(--lyplus-text-secondary);
+      }
+      to {
+        background-color: var(--lyplus-text-primary);
+      }
+    }
+
+    /* Scroll animation — class is removed and re-added (with a forced
+       reflow in between) to reliably restart the animation each time */
+    @keyframes lyrics-scroll {
+      from {
+        transform: translate3d(0, var(--scroll-delta), 0);
+      }
+      to {
+        transform: translate3d(0, 0, 0);
+      }
+    }
+
+    /* Character grow animation — translate3d+scale3d for smooth transform,
+       drop-shadow for glow */
+    @keyframes grow-dynamic {
+      0% {
+        transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+        filter: drop-shadow(
+          0 0 0
+            color-mix(in srgb, var(--lyplus-lyrics-palette), transparent 100%)
+        );
+      }
+      25%,
+      30% {
+        transform: translate3d(
+            var(--char-offset-x, 0px),
+            var(--translate-y-peak, -2px),
+            0
+          )
+          scale3d(var(--matrix-scale, 1.1), var(--matrix-scale, 1.1), 1);
+        filter: drop-shadow(
+          0 0 0.1em
+            color-mix(
+              in srgb,
+              var(--lyplus-lyrics-palette),
+              transparent calc((1 - var(--shadow-intensity, 1)) * 100%)
+            )
+        );
+      }
+      75%,
+      100% {
+        transform: translate3d(0, var(--char-rise-y, -1.12px), 0)
+          scale3d(1, 1, 1);
+        filter: drop-shadow(
+          0 0 0
+            color-mix(in srgb, var(--lyplus-lyrics-palette), transparent 100%)
+        );
+      }
+    }
+
+    @keyframes rise-char {
+      0% {
+        transform: translate3d(0, 0, 0);
+      }
+      65%,
+      100% {
+        transform: translate3d(0, var(--char-rise-y, -1.12px), 0);
+      }
+    }
+
+    @keyframes grow-static {
+      0%,
+      100% {
+        transform: scale3d(1.01, 1.01, 1.1) translateY(-0.05%);
+        text-shadow: 0 0 0
+          color-mix(in srgb, var(--lyplus-lyrics-palette), transparent 100%);
+      }
+      30%,
+      40% {
+        transform: scale3d(1.1, 1.1, 1.1) translateY(-0.05%);
+        text-shadow: 0 0 0.3em
+          color-mix(in srgb, var(--lyplus-lyrics-palette), transparent 50%);
+      }
+    }
+
+    /* Fade in animation */
+    @keyframes fadeInUp {
+      from {
+        opacity: 0;
+        transform: translateY(20px);
+      }
+      to {
+        opacity: 0.7;
+        transform: translateY(0);
+      }
+    }
+
+    /* Legacy support */
+    .opposite-turn {
+      text-align: right;
+    }
+
+    .singer-right {
+      text-align: right;
+      justify-content: flex-end;
+    }
+
+    .singer-left {
+      text-align: left;
+      justify-content: flex-start;
+    }
+
+    /* Legacy progress-text for backward compatibility */
+    .progress-text {
+      position: relative;
+      display: inline-block;
+      background: linear-gradient(
+        to right,
+        var(--lyplus-text-primary) 0%,
+        var(--lyplus-text-primary) var(--line-progress, 0%),
+        var(--lyplus-text-secondary) var(--line-progress, 0%),
+        var(--lyplus-text-secondary) 100%
+      );
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      color: var(--lyplus-text-secondary);
+      transform: translate3d(0, 0, 0);
+      will-change: background-size;
+    }
+
+    .progress-text::before {
+      display: none;
+    }
+
+    .active-line {
+      font-weight: bold;
+    }
+
+    .background-text {
+      display: block;
+      color: var(--lyplus-text-secondary);
+      font-size: 0.8em;
+      font-style: normal;
+      margin: 0;
+      flex-shrink: 0;
+      line-height: 1.1;
+    }
+
+    .background-text.before {
+      order: -1;
+    }
+
+    .background-text.after {
+      order: 1;
+    }
+
+    .instrumental-line {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 8px;
+      color: var(--lyplus-text-secondary);
+      font-size: 0.9em;
+      padding: 4px 10px;
+      animation: fadeInUp 220ms ease;
+      font-weight: normal;
+    }
+
+    .instrumental-duration {
+      color: var(--lyplus-text-secondary);
+      font-size: 0.8em;
+    }
+  `;
 
   @property({ type: String })
   query?: string;
@@ -193,20 +1539,14 @@ export class AmLyrics extends LitElement {
   @property({ type: String })
   musicId?: string;
 
-  @property({ type: String, attribute: 'spotify-id' })
-  spotifyId?: string;
-
   @property({ type: String })
   isrc?: string;
-
-  @property({ type: String })
-  ttml?: string;
 
   @property({ type: String, attribute: 'song-title' })
   songTitle?: string;
 
   @state()
-  private downloadFormat: 'auto' | 'lrc' | 'ttml' | 'plain' = 'auto';
+  private downloadFormat: 'auto' | 'lrc' | 'ttml' = 'auto';
 
   @property({ type: String, attribute: 'song-artist' })
   songArtist?: string;
@@ -232,211 +1572,18 @@ export class AmLyrics extends LitElement {
   @property({ type: Boolean })
   interpolate = true;
 
-  /** Freeze the playback clock and timed effects while the player is paused. */
-  @property({ type: Boolean })
-  paused = false;
-
-  /** Use supplied alternates only; disable Google generation, including button actions. */
-  @property({ type: Boolean, attribute: 'no-auto-alternates' })
-  noAutoAlternates = false;
-
-  /** Disable distance and predictive blur without changing lyric timing. */
-  @property({ type: Boolean, attribute: 'no-blur', reflect: true })
-  noBlur = false;
-
-  @property({ type: Boolean, attribute: 'hide-played-lines', reflect: true })
-  hidePlayedLines = false;
-
-  /** Also enabled automatically by the system reduced-motion preference. */
-  @property({ type: Boolean, attribute: 'reduced-motion' })
-  reducedMotion = false;
-
-  /** Browser implementations; these are not the native app's version IDs. */
-  @property({ type: String, attribute: 'line-motion' })
-  lineMotion: 'staggered' | 'uniform' | 'instant' = 'staggered';
-
-  /** Whether spatial audio playback is active (applies spatialOffset). */
-  @property({ type: Boolean, attribute: 'spatial-audio' })
-  isPlayingSpatial = false;
-
-  /** Additional sync offset in milliseconds applied when spatial-audio is true. */
-  @property({ type: Number, attribute: 'spatial-offset' })
-  spatialOffset = 0;
-
-  /** Unfocused line brightness mode matching iOS FocusStyle. */
-  @property({ type: String, attribute: 'focus-style', reflect: true })
-  focusStyle: 'default' | 'bright' | 'dark' = 'default';
-
-  /** Translation presentation mode: inline subtitle or replacement. */
-  @property({ type: String, attribute: 'translation-mode', reflect: true })
-  translationMode: 'subtitle' | 'replace' = 'subtitle';
-
-  /** Viewport/platform typographic preset matching iOS LyricsSpecs. */
-  @property({ type: String, attribute: 'layout-preset', reflect: true })
-  layoutPreset: 'default' | 'ipad' | 'vision' | 'tv' = 'default';
-
-  /** Disable tap-to-seek interactions when true (iOS ignoreTaps). */
-  @property({ type: Boolean, attribute: 'ignore-taps', reflect: true })
-  ignoreTaps = false;
-
-  /** Auto-snap back to active lyrics after manual scroll settles. */
-  @property({ type: Boolean, attribute: 'auto-snap-after-scroll' })
-  autoSnapAfterScroll = true;
-
-  @state()
-  private systemReducedMotion = false;
-
-  @state()
-  private hasAutoRomanization = false;
-
-  @state()
-  private hasAutoTranslation = false;
-
-  private scrollTimestampText = '';
-
-  private scrollTimestampFocused = false;
-
-  private scrollTimestampEl?: HTMLElement;
-
-  private scrollTimestampSpan?: HTMLElement;
-
-  private updatingAlternates = false;
-
-  private translationToggleToken = 0;
-
-  private romanizationToggleToken = 0;
-
-  private jumpCrossfadeToken = 0;
-
-  private activeJumpAnimation?: Animation;
-
-  private touchAnimations = new WeakMap<HTMLElement, Animation>();
-
-  private motionPreference?: MediaQueryList;
-
-  private get shouldReduceMotion(): boolean {
-    return this.reducedMotion || this.systemReducedMotion;
-  }
-
-  private readonly handleMotionPreference = (event: MediaQueryListEvent) => {
-    this.systemReducedMotion = event.matches;
-  };
-
   @state()
   private showRomanization = false;
 
   @state()
   private showTranslation = false;
 
-  private getVisibleSecondaryTargets(isTranslation: boolean): HTMLElement[] {
-    const container = this.lyricsContainer;
-    if (!container) return [];
-    const lines = this.cachedLineArray;
-    if (!lines.length) return [];
-    const selector = isTranslation
-      ? '.lyrics-translation-container'
-      : '.lyrics-pronunciation-row, .lyrics-romanization-container, .lyrics-timed-romanization';
-    const viewTop = container.scrollTop - 80;
-    const viewBottom = container.scrollTop + container.clientHeight + 80;
-    const targets: HTMLElement[] = [];
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      if (line.dataset.lyricViewport === 'far') {
-        // eslint-disable-next-line no-continue
-        continue;
-      }
-      const top = line.offsetTop;
-      const height = line.offsetHeight;
-      if (top + height < viewTop || top > viewBottom) {
-        // eslint-disable-next-line no-continue
-        continue;
-      }
-      line.querySelectorAll<HTMLElement>(selector).forEach(el => {
-        targets.push(el);
-      });
-    }
-    return targets;
-  }
-
-  private async animateSecondaryTrackHide(
-    isTranslation: boolean,
-  ): Promise<boolean> {
-    if (this.shouldReduceMotion || !this.lyricsContainer) return true;
-    const targets = this.getVisibleSecondaryTargets(isTranslation);
-    if (!targets.length) return true;
-    const token = isTranslation
-      ? this.translationToggleToken
-      : this.romanizationToggleToken;
-    // Phase 1: Batch style reads before creating any WAAPI animations.
-    const defaultOpacity = isTranslation ? 0.5 : 1;
-    const startOpacities = targets.map(
-      element =>
-        Number.parseFloat(getComputedStyle(element).opacity) || defaultOpacity,
-    );
-    // Phase 2: Launch animations together with zero interleaved reads.
-    const revealFrames = isTranslation
-      ? createSecondaryTrackRevealFrames(false)
-      : null;
-    const animations: Animation[] = [];
-    for (let i = 0; i < targets.length; i += 1) {
-      const element = targets[i];
-      const startOpacity = startOpacities[i];
-      if (isTranslation) {
-        animations.push(
-          element.animate(revealFrames!, {
-            duration: 450,
-            easing: 'linear',
-            fill: 'forwards',
-          }),
-        );
-        animations.push(
-          element.animate([{ opacity: startOpacity }, { opacity: 0 }], {
-            duration: 140,
-            easing: 'cubic-bezier(0.33, 0, 0.67, 1)',
-            fill: 'forwards',
-          }),
-        );
-      } else {
-        animations.push(
-          element.animate(
-            [
-              { opacity: startOpacity, filter: 'blur(0px)' },
-              { opacity: 0, filter: 'blur(10px)' },
-            ],
-            {
-              duration: 230,
-              easing: 'cubic-bezier(0.33, 0, 0.67, 1)',
-              fill: 'forwards',
-            },
-          ),
-        );
-      }
-    }
-    await Promise.all(
-      animations.map(anim => anim.finished.catch(() => undefined)),
-    );
-    const currentToken = isTranslation
-      ? this.translationToggleToken
-      : this.romanizationToggleToken;
-    if (token !== currentToken) return false;
-    animations.forEach(anim => anim.cancel());
-    return true;
-  }
-
   private async toggleRomanization() {
-    this.romanizationToggleToken += 1;
-    if (this.showRomanization) {
-      const ok = await this.animateSecondaryTrackHide(false);
-      if (!ok) return;
-      this.showRomanization = false;
-      return;
-    }
-    this.showRomanization = true;
+    this.showRomanization = !this.showRomanization;
     await this.applyRomanization();
   }
 
   private async applyRomanization() {
-    if (this.noAutoAlternates) return;
     if (this.showRomanization && this.lyrics) {
       const needsRomanization = this.lyrics.some(
         l =>
@@ -447,14 +1594,11 @@ export class AmLyrics extends LitElement {
         this.isLoading = true;
         try {
           const romanizedLines = await GoogleService.romanize(this.lyrics);
-          this.updatingAlternates = true;
           this.lyrics = romanizedLines;
-          this.hasAutoRomanization = true;
         } catch (e) {
           // eslint-disable-next-line no-console
           console.error('Romanization failed', e);
         } finally {
-          this.updatingAlternates = false;
           this.isLoading = false;
         }
       }
@@ -462,19 +1606,11 @@ export class AmLyrics extends LitElement {
   }
 
   private async toggleTranslation() {
-    this.translationToggleToken += 1;
-    if (this.showTranslation) {
-      const ok = await this.animateSecondaryTrackHide(true);
-      if (!ok) return;
-      this.showTranslation = false;
-      return;
-    }
-    this.showTranslation = true;
+    this.showTranslation = !this.showTranslation;
     await this.applyTranslation();
   }
 
   private async applyTranslation() {
-    if (this.noAutoAlternates) return;
     if (this.showTranslation && this.lyrics) {
       const needsTranslation = this.lyrics.some(l => !l.translation);
       if (needsTranslation) {
@@ -503,14 +1639,11 @@ export class AmLyrics extends LitElement {
             };
           });
 
-          this.updatingAlternates = true;
           this.lyrics = newLyrics;
-          this.hasAutoTranslation = true;
         } catch (e) {
           // eslint-disable-next-line no-console
           console.error('Translation failed', e);
         } finally {
-          this.updatingAlternates = false;
           this.isLoading = false;
         }
       }
@@ -522,464 +1655,53 @@ export class AmLyrics extends LitElement {
 
   private _currentTime = 0;
 
-  private playbackAnchor = 0;
-
-  private playbackStamp = 0;
-
-  private lastHostTime?: number;
-
-  private lastAdvanceStamp = 0;
-
-  private hostCadence = 250;
-
-  private clockAdvancing = false;
-
-  private playbackTimer?: ReturnType<typeof setTimeout>;
-
-  private playbackDeadline = 0;
-
-  private playbackEvents: number[] = [];
-
-  private playbackEventIndex = -1;
-
-  private heldPlaybackAnimations = new Set<Animation>();
-
-  private playbackEventAt(time: number): number {
-    const events = this.playbackEvents;
-    const len = events.length;
-    const idx = this.playbackEventIndex;
-    if (idx >= 0 && idx <= len) {
-      if (
-        (idx === 0 || events[idx - 1] <= time) &&
-        (idx === len || time < events[idx])
-      ) {
-        return idx;
-      }
-      if (
-        idx < len &&
-        events[idx] <= time &&
-        (idx + 1 === len || time < events[idx + 1])
-      ) {
-        return idx + 1;
-      }
-    }
-    let low = 0;
-    let high = len;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (events[middle] <= time) low = middle + 1;
-      else high = middle;
-    }
-    return low;
-  }
-
-  private get playbackHorizon(): number {
-    return AmLyrics.clamp(this.hostCadence * 2.5, 750, 5000);
-  }
-
-  private estimatedPlaybackTime(now = performance.now()): number {
-    return this.clockAdvancing && this.interpolate && !this.paused
-      ? this.playbackAnchor +
-          Math.min(Math.max(0, now - this.playbackStamp), this.playbackHorizon)
-      : this._currentTime;
-  }
-
-  private cancelPlaybackTick(): void {
-    clearTimeout(this.playbackTimer);
-    this.playbackTimer = undefined;
-  }
-
-  private schedulePlaybackTick(): void {
-    if (
-      !this.clockAdvancing ||
-      !this.interpolate ||
-      this.paused ||
-      !this.isConnected ||
-      !this.isHostVisible ||
-      document.hidden ||
-      !this.lyrics ||
-      this.cachedIsUnsynced
-    ) {
-      this.cancelPlaybackTick();
-      return;
-    }
-    const now = performance.now();
-    const time = Math.max(this._currentTime, this.estimatedPlaybackTime(now));
-    const eventIdx =
-      time === this._currentTime && this.playbackEventIndex >= 0
-        ? this.playbackEventIndex
-        : this.playbackEventAt(time);
-    const next = this.playbackEvents[eventIdx] ?? Infinity;
-    const remaining = this.playbackStamp + this.playbackHorizon - now;
-    const delay = Math.max(1, Math.min(next - time, remaining));
-    // A pending earlier wake can recheck the host clock. Replace it only if
-    // the new timestamp needs an earlier lyric boundary.
-    if (
-      this.playbackTimer !== undefined &&
-      this.playbackDeadline <= now + delay + 1
-    )
-      return;
-    this.cancelPlaybackTick();
-    this.playbackDeadline = now + delay;
-    // Native effects run continuously. JS wakes only at lyric boundaries or
-    // when host updates stop, rather than rewriting clocks every frame.
-    this.playbackTimer = setTimeout(() => {
-      this.playbackTimer = undefined;
-      this.applyPlaybackTime(
-        Math.max(this._currentTime, this.estimatedPlaybackTime()),
-        false,
-        false,
-      );
-      if (performance.now() - this.playbackStamp >= this.playbackHorizon) {
-        this.clockAdvancing = false;
-        this.holdPlaybackAnimations();
-      } else this.schedulePlaybackTick();
-    }, delay);
-  }
-
-  private holdPlaybackAnimations(): void {
-    const roots = new Set<HTMLElement>();
-    for (const index of this.activeLineIndices) {
-      const line = this._getLineElement(index);
-      if (line) roots.add(line);
-    }
-    this.preActiveLineElements.forEach(line => roots.add(line));
-    this.backgroundCarries.forEach(entry => roots.add(entry.clone));
-    this.activeGapLineElements.forEach(line => roots.add(line));
-    for (const root of roots)
-      for (const animation of root.getAnimations({ subtree: true })) {
-        const target = (animation.effect as KeyframeEffect | null)?.target;
-        const glyph =
-          target instanceof HTMLElement &&
-          (target.classList.contains('char-motion')
-            ? target.querySelector<HTMLElement>('.char')
-            : target);
-        const name =
-          'animationName' in animation ? String(animation.animationName) : '';
-        const gap = target instanceof Element && target.closest('.lyrics-gap');
-        if (
-          (AmLyrics.wipeClocks.has(animation) ||
-            AmLyrics.normalRiseClocks.has(animation) ||
-            (glyph &&
-              (AmLyrics.characterAnimations.get(glyph)?.animation ===
-                animation ||
-                AmLyrics.characterAnimations.get(glyph)?.glowAnimation ===
-                  animation)) ||
-            /wipe|char-glow/.test(name) ||
-            gap) &&
-          animation.playState !== 'finished' &&
-          animation.playState !== 'idle'
-        ) {
-          animation.pause();
-          this.heldPlaybackAnimations.add(animation);
-        }
-      }
-  }
-
-  private releasePlaybackAnimations(): void {
-    for (const animation of this.heldPlaybackAnimations)
-      if (animation.playState === 'paused') {
-        const time = animation.currentTime;
-        animation.play();
-        animation.currentTime = time;
-      }
-    this.heldPlaybackAnimations.clear();
-  }
-
-  private readonly handlePlaybackVisibility = () => {
-    if (document.hidden) {
-      this.cancelPlaybackTick();
-      this.holdPlaybackAnimations();
-    } else {
-      if (performance.now() - this.playbackStamp >= this.playbackHorizon)
-        this.clockAdvancing = false;
-      if (!this.paused) this.releasePlaybackAnimations();
-      this.applyPlaybackTime(this.estimatedPlaybackTime(), true, true, false);
-      if (this.paused || (this.interpolate && !this.clockAdvancing))
-        this.holdPlaybackAnimations();
-      this.schedulePlaybackTick();
-    }
-  };
-
-  private rewindingLines = new Set<HTMLElement>();
-
-  private rewindFrame = 0;
-
-  private rewindEffects: Array<{
-    animation: Animation;
-    from: number;
-    to: number;
-  }> = [];
-
-  private finishLineRewind(): void {
-    cancelAnimationFrame(this.rewindFrame);
-    this.rewindFrame = 0;
-    for (const { animation } of this.rewindEffects) {
-      if (
-        animation.playState !== 'idle' &&
-        Number(animation.currentTime) <
-          Number(animation.effect?.getComputedTiming().endTime)
-      ) {
-        const time = animation.currentTime;
-        animation.play();
-        // play() rewinds negative local times to zero. Negative times are valid
-        // here because CSS wipes/glow may have started with a negative delay.
-        animation.currentTime = time;
-      }
-    }
-    this.rewindEffects = [];
-    for (const line of this.rewindingLines)
-      line
-        .querySelectorAll<HTMLElement>('.shared-word-wipe')
-        .forEach(fragment => fragment.style.removeProperty('transition'));
-    this.rewindingLines.clear();
-  }
-
-  private startLineRewind(lines: HTMLElement[], targetTime: number): void {
-    this.finishLineRewind();
-    this.rewindingLines = new Set(lines);
-    for (const line of lines) {
-      for (const word of AmLyrics.motionWords.get(line) || []) {
-        if (
-          word.wipe &&
-          targetTime < word.wipe.visualEnd &&
-          (word.wipe.settled ||
-            word.wipe.animations.some(
-              animation => animation.playState === 'idle',
-            ))
-        )
-          AmLyrics.startWordWipe(
-            word.wipe,
-            word.wipe.visualEnd,
-            word.wipe.epoch,
-            true,
-          );
-        const motion = AmLyrics.normalWordMotions.get(word.element);
-        if (
-          motion?.settled &&
-          targetTime < motion.start + NORMAL_WORD_SPRING_DURATION_MS
-        )
-          AmLyrics.startNormalWordMotion(
-            motion,
-            NORMAL_WORD_SPRING_DURATION_MS,
-          );
-      }
-      for (const syllable of AmLyrics.motionSyllables.get(line) || []) {
-        const parameters = AmLyrics.motionParameters.get(syllable);
-        for (const char of parameters?.chars || []) {
-          const entry = AmLyrics.characterAnimations.get(char);
-          if (entry?.settled && targetTime < entry.start + entry.end)
-            AmLyrics.resumeCharacterMotion(char, entry.end);
-        }
-      }
-    }
-    // Use the existing painted pose, even when another rewind is interrupted.
-    // Only the short seek transition needs JS; normal playback stays compositor-driven.
-    lines
-      .flatMap(line => line.getAnimations({ subtree: true }))
-      .forEach(animation => {
-        const effect = animation.effect as KeyframeEffect | null;
-        const target = effect?.target;
-        if (!(target instanceof HTMLElement)) return;
-        const name =
-          'animationName' in animation ? String(animation.animationName) : '';
-        const syllable = target.closest<HTMLElement>('.lyrics-syllable');
-        let to: number;
-        const wipeEpoch = AmLyrics.wipeClocks.get(animation);
-        const riseEpoch = AmLyrics.normalRiseClocks.get(animation);
-        if (riseEpoch !== undefined) {
-          to = targetTime - riseEpoch;
-        } else if (wipeEpoch !== undefined) {
-          to = targetTime - wipeEpoch;
-        } else if (name.includes('wipe') && syllable) {
-          to =
-            targetTime -
-            Number(syllable.dataset.startTime) +
-            Number(effect!.getTiming().delay);
-        } else {
-          const char = target.classList.contains('char-motion')
-            ? target.querySelector<HTMLElement>('.char')
-            : target;
-          const entry = char && AmLyrics.characterAnimations.get(char);
-          if (
-            !entry ||
-            (entry.animation !== animation &&
-              entry.glowAnimation !== animation &&
-              name !== 'char-glow')
-          )
-            return;
-          to =
-            targetTime -
-            entry.start -
-            (name === 'char-glow' ? entry.glowEpoch : 0);
-        }
-        const end = Number(effect!.getComputedTiming().endTime);
-        this.rewindEffects.push({
-          animation,
-          from: Number(animation.currentTime || 0),
-          to: Math.min(to, end),
-        });
-        animation.pause();
-      });
-    lines.forEach(line =>
-      line
-        .querySelectorAll('.lyrics-syllable.finished')
-        .forEach(syllable => syllable.classList.remove('finished')),
-    );
-    lines.forEach(line =>
-      line
-        .querySelectorAll<HTMLElement>('.shared-word-wipe')
-        .forEach(fragment => {
-          const target = fragment;
-          target.style.transition = 'none';
-          target.style.backgroundColor =
-            'var(--word-inactive-color, var(--lyplus-text-secondary))';
-        }),
-    );
-    const started = performance.now();
-    const tick = (now: number) => {
-      const progress = Math.min(1, (now - started) / 260);
-      const eased = progress * progress * (3 - 2 * progress);
-      const playbackAdvance = this.currentTime - targetTime;
-      for (const { animation, from, to } of this.rewindEffects)
-        if (animation.playState !== 'idle')
-          animation.currentTime = from + (to + playbackAdvance - from) * eased;
-      if (progress < 1) {
-        this.rewindFrame = requestAnimationFrame(tick);
-      } else {
-        this.finishLineRewind();
-        for (const line of lines) {
-          AmLyrics.updateSyllablesForLine(
-            line,
-            this.currentTime,
-            this.shouldReduceMotion,
-          );
-          AmLyrics.seekLineWipes(line, this.currentTime);
-        }
-      }
-    };
-    this.rewindFrame = requestAnimationFrame(tick);
-  }
-
-  private getEffectiveSpatialOffset(): number {
-    return this.isPlayingSpatial && Number.isFinite(this.spatialOffset)
-      ? this.spatialOffset
-      : 0;
-  }
-
   @property({ type: Number, attribute: 'currenttime', hasChanged: () => false })
-  set currentTime(rawValue: number) {
-    if (!Number.isFinite(rawValue)) return;
-    const value = rawValue - this.getEffectiveSpatialOffset();
-    const now = performance.now();
-    const previousHost = this.lastHostTime;
-    const expected =
-      previousHost !== undefined && this.interpolate && !this.paused
-        ? this.playbackAnchor +
-          Math.min(Math.max(0, now - this.playbackStamp), 5000)
-        : this._currentTime;
-    const isSeek =
-      previousHost !== undefined &&
-      ((this.paused && value !== previousHost) ||
-        value < previousHost - 32 ||
-        Math.abs(value - expected) > SEEK_THRESHOLD_MS);
-    const advances = previousHost !== undefined && value > previousHost;
-    const duplicateWhileMoving =
-      previousHost === value &&
-      this.clockAdvancing &&
-      now - this.lastAdvanceStamp <
-        Math.max(200, Math.min(1000, this.hostCadence * 1.5));
-    const minorCorrection =
-      previousHost !== undefined &&
-      value < previousHost &&
-      previousHost - value <= 32 &&
-      this.clockAdvancing;
-    if (
-      advances &&
-      !isSeek &&
-      this.playbackStamp &&
-      now - this.playbackStamp > 8
-    )
-      this.hostCadence = AmLyrics.clamp(now - this.playbackStamp, 16, 2000);
-    this.clockAdvancing =
-      this.interpolate &&
-      !this.paused &&
-      (advances || duplicateWhileMoving || minorCorrection) &&
-      !isSeek;
-    if (!duplicateWhileMoving && !minorCorrection) {
-      this.playbackAnchor = value;
-      this.playbackStamp = now;
+  set currentTime(value: number) {
+    const oldValue = this._currentTime;
+
+    // If the new time is significantly smaller than the old time (e.g. song looped)
+    if (value < oldValue && oldValue - value > 1000 && this.lyrics) {
+      this.activeLineIndices = [];
+      this.activeMainWordIndices.clear();
+      this.activeBackgroundWordIndices.clear();
+      this.mainWordProgress.clear();
+      this.backgroundWordProgress.clear();
+      this.mainWordAnimations.clear();
+      this.backgroundWordAnimations.clear();
+      this.preActiveLineElements = [];
+      this.positionedLineElements = [];
+      this.activeGapLineElements = [];
+
+      // Stop all running animations and clear highlights immediately
+      if (this.lyricsContainer) {
+        const activeLines = this.lyricsContainer.querySelectorAll(
+          '.lyrics-line.active, .lyrics-line.pre-active, .lyrics-line.bg-expanded',
+        );
+        activeLines.forEach(line => {
+          line.classList.remove('active', 'pre-active', 'bg-expanded');
+          AmLyrics.resetSyllables(line as HTMLElement);
+        });
+
+        const activeGaps = this.lyricsContainer.querySelectorAll(
+          '.lyrics-gap.active, .lyrics-gap.gap-exiting',
+        );
+        activeGaps.forEach(gap =>
+          gap.classList.remove('active', 'gap-exiting'),
+        );
+
+        // Reset gap cache since we manually messed with the elements
+        this.gapElementCache.clear();
+      }
     }
-    if (advances || previousHost === undefined) this.lastAdvanceStamp = now;
-    this.lastHostTime = value;
-    if (
-      previousHost !== value &&
-      !this.paused &&
-      !document.hidden &&
-      this.heldPlaybackAnimations.size > 0
-    )
-      this.releasePlaybackAnimations();
-    if (document.hidden) {
-      this._currentTime = value;
-      this.cancelPlaybackTick();
-      return;
+
+    this._currentTime = value;
+    if (oldValue !== value && this.lyrics) {
+      this._onTimeChanged(oldValue, value);
     }
-    this.applyPlaybackTime(
-      this.clockAdvancing
-        ? Math.max(value, this._currentTime, this.estimatedPlaybackTime(now))
-        : value,
-      previousHost === undefined || isSeek,
-      isSeek || previousHost === undefined,
-      previousHost !== value && !this.paused,
-    );
-    if (this.paused || (previousHost === value && !this.clockAdvancing)) {
-      this.finishLineRewind();
-      this.holdPlaybackAnimations();
-    }
-    this.schedulePlaybackTick();
   }
 
   get currentTime(): number {
     return this._currentTime;
-  }
-
-  private applyPlaybackTime(
-    value: number,
-    force = false,
-    isSeek = false,
-    allowRewind = true,
-  ): void {
-    const oldValue = this._currentTime;
-
-    if (allowRewind && oldValue - value > 32 && !this.shouldReduceMotion) {
-      const nextActive = this.findActiveLineIndices(value);
-      const sharedLines = this.activeLineIndices
-        .filter(index => nextActive.includes(index))
-        .map(index => this._getLineElement(index))
-        .filter((line): line is HTMLElement => line !== null);
-      if (sharedLines.length) this.startLineRewind(sharedLines, value);
-      else this.finishLineRewind();
-    } else if (this.rewindingLines.size) {
-      const nextActive = this.findActiveLineIndices(value);
-      if (
-        value - oldValue > SEEK_THRESHOLD_MS ||
-        [...this.rewindingLines].some(
-          line =>
-            !nextActive.includes(AmLyrics.getLineIndexFromElement(line) ?? -1),
-        )
-      )
-        this.finishLineRewind();
-    }
-
-    this._currentTime = value;
-    if ((force || oldValue !== value) && this.lyrics) {
-      if (!this.cachedLineData) this._ensureLineDataCache();
-      const index = this.playbackEventAt(value);
-      if (force || value < oldValue || index !== this.playbackEventIndex) {
-        this.playbackEventIndex = index;
-        this._onTimeChanged(oldValue, value, isSeek);
-      }
-    }
   }
 
   @state()
@@ -990,46 +1712,13 @@ export class AmLyrics extends LitElement {
 
   private activeLineIndices: number[] = [];
 
-  private timingLyrics?: LyricsLine[];
+  private activeMainWordIndices: Map<number, number> = new Map();
 
-  private lineHighlightEnds: number[] = [];
+  private activeBackgroundWordIndices: Map<number, number> = new Map();
 
-  private prefixMaxHighlightEnd: number[] = [];
+  private mainWordProgress: Map<number, number> = new Map();
 
-  private activeTimelineIntervals: Array<{
-    start: number;
-    end: number;
-    indices: number[];
-  }> = [];
-
-  private backgroundWraps = new WeakMap<HTMLElement, HTMLElement | null>();
-
-  private ensureTimingCache(): void {
-    if (this.timingLyrics === this.lyrics) return;
-    this.timingLyrics = this.lyrics;
-    this.lineHighlightEnds = [];
-    this.prefixMaxHighlightEnd = [];
-    this.activeTimelineIntervals = [];
-    if (!this.lyrics) return;
-    let runningMax = -Infinity;
-    for (let i = 0; i < this.lyrics.length; i += 1) {
-      const end = this.computeLineHighlightEndTime(i);
-      this.lineHighlightEnds[i] = end;
-      if (end > runningMax) runningMax = end;
-      this.prefixMaxHighlightEnd[i] = runningMax;
-    }
-  }
-
-  private getBackgroundWrap(line: HTMLElement): HTMLElement | null {
-    let wrap = this.backgroundWraps.get(line);
-    if (wrap === undefined) {
-      wrap = line.querySelector<HTMLElement>(
-        '.background-vocal-container:not([data-bg-carried]) .background-vocal-wrap',
-      );
-      this.backgroundWraps.set(line, wrap);
-    }
-    return wrap;
-  }
+  private backgroundWordProgress: Map<number, number> = new Map();
 
   @state()
   private lyricsSource: string | null = null;
@@ -1040,41 +1729,58 @@ export class AmLyrics extends LitElement {
   @state()
   private currentSourceIndex = 0;
 
-  @state()
   private isFetchingAlternatives = false;
-
-  @state()
-  private sourceSwitchPending = false;
-
-  private selectedSourceKey: string | null = null;
 
   private hasFetchedAllProviders = false;
 
-  private hasFetchedSpicyLyrics = false;
-
   private _updateFooter() {
-    // Lit owns the label and icon nodes, including their update markers.
-    this.requestUpdate();
+    const footer = this.shadowRoot?.querySelector('.lyrics-footer');
+    if (!footer) return;
+    const switchBtn = footer.querySelector('.source-switch-btn');
+    const svgEl = footer.querySelector('.source-switch-svg');
+    const labelEl = footer.querySelector('.source-switch-label');
+    if (switchBtn) {
+      (switchBtn as HTMLButtonElement).disabled = this.isFetchingAlternatives;
+    }
+    if (svgEl) {
+      svgEl.setAttribute(
+        'style',
+        `margin-right: 4px; ${this.isFetchingAlternatives ? 'animation: spin 1s linear infinite;' : ''}`,
+      );
+    }
+    if (labelEl) {
+      labelEl.textContent = this.isFetchingAlternatives
+        ? 'Switching...'
+        : 'Switch';
+    }
   }
 
-  @query('.lyrics-container', true)
+  private animationFrameId?: number;
+
+  private mainWordAnimations: Map<
+    number,
+    { startTime: number; duration: number }
+  > = new Map();
+
+  private backgroundWordAnimations: Map<
+    number,
+    { startTime: number; duration: number }
+  > = new Map();
+
+  @query('.lyrics-container')
   private lyricsContainer?: HTMLElement;
+
+  private lastInstrumentalIndex: number | null = null;
 
   private userScrollTimeoutId?: number;
 
   private isUserScrolling = false;
 
-  private programmaticScrollUntil = 0;
+  private isProgrammaticScroll = false;
 
   private isClickSeeking = false;
 
   private clickSeekTimeout?: ReturnType<typeof setTimeout>;
-
-  private tapFreezeUntil = 0;
-
-  private tapFreezeTimeout?: ReturnType<typeof setTimeout>;
-
-  private scrollTimestampFrame?: number;
 
   // Cached DOM elements for animation updates
   private cachedLyricsLines: HTMLElement[] = [];
@@ -1087,75 +1793,29 @@ export class AmLyrics extends LitElement {
 
   private gapElementCache = new Map<number, HTMLElement>();
 
-  private gapAnimations = new Map<HTMLElement, InstrumentalMotion>();
-
-  private gapExitDurationCache = new WeakMap<HTMLElement, number>();
-
-  private gapCollapseDurationCache = new WeakMap<HTMLElement, number>();
-
-  private footerElement?: HTMLElement;
-
-  private cachedAllGaps?: InstrumentalGap[];
+  // Cached gap computation results
+  private cachedAllGaps: Array<{
+    insertBeforeIndex: number;
+    gapStart: number;
+    gapEnd: number;
+  }> = [];
 
   // Cached isUnsynced flag
   private cachedIsUnsynced = false;
 
   // Cached pre-computed line data for render
-  private cachedLineDataLyrics?: LyricsLine[];
-
-  private firstLineLookAheadMs = MAX_END_TIME_OFFSET_MS;
-
-  private cachedAllWords: HTMLElement[] = [];
-
-  private persistHighlightLines = new Set<HTMLElement>();
-
-  private static readonly tallScriptRegex =
-    /[\u0e00-\u0e7f]|[\u0900-\u097f]|[\u0f00-\u0fff]|[\u1000-\u109f]|[\u064b-\u065f]|\u0670/;
-
-  private static readonly cjkOnlyRegex =
-    /^[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\s]+$/;
-
-  private hostVisibilityObserver?: IntersectionObserver;
-
-  private isHostVisible = true;
-
   private cachedLineData: Array<{
     wordGroups: Syllable[][];
     groupGrowable: boolean[];
     groupGlowing: boolean[];
     groupCharRise: boolean[];
-    groupCharDrag: boolean[];
-    groupIsRTL: boolean[];
+    vwFullText: string[];
     vwFullDuration: number[];
     vwCharOffset: number[];
     vwStartMs: number[];
     vwEndMs: number[];
     lineIsRTL: boolean;
-    hasRTLWord: boolean;
-    hasLTRWord: boolean;
-    mainEnd: number;
-    effectiveEnd: number;
-    lookAheadMs: number;
-    substantialOverlap: boolean;
-    backgroundEnd: number;
   }> | null = null;
-
-  private backgroundTailIndices: number[] = [];
-
-  private hasAnyBackgroundVocals = false;
-
-  // Cached layout/style metrics invalidated on container resize or font/lyrics change
-  private cachedScrollPaddingTop?: number;
-
-  private cachedContainerPaddingBottom?: number;
-
-  private cachedFooterMarginBottom?: number;
-
-  private containerResizeObserver?: ResizeObserver;
-
-  private static trackMotionMetrics = new WeakMap<Element, MotionMetrics>();
-
-  private static kerningCache = new Map<string, number[]>();
 
   // Active line tracking
   private activeLineIds: Set<string> = new Set();
@@ -1164,18 +1824,19 @@ export class AmLyrics extends LitElement {
 
   private lastPrimaryActiveLine: HTMLElement | null = null;
 
-  private backgroundExpandedLines = new Set<HTMLElement>();
-
-  private backgroundAnimations = new Map<HTMLElement, Animation>();
-
-  private pendingRenderLayout?: LyricLayout;
-
-  private contentSprings = new Map<
-    HTMLElement,
-    { animation: Animation; position: number; velocity: number }
-  >();
+  // Scroll animation state
+  private scrollAnimationState: {
+    isAnimating: boolean;
+    pendingUpdate: number | null;
+  } | null = null;
 
   private currentScrollOffset = 0;
+
+  private animatingLines: HTMLElement[] = [];
+
+  private scrollAnimationTimeout?: ReturnType<typeof setTimeout>;
+
+  private scrollUnlockTimeout?: ReturnType<typeof setTimeout>;
 
   // AbortController for cancelling in-flight lyrics fetches
   private fetchAbortController?: AbortController;
@@ -1188,6 +1849,9 @@ export class AmLyrics extends LitElement {
   // IntersectionObserver for viewport virtualization
   private visibilityObserver?: IntersectionObserver;
 
+  // Cached scroll padding top value
+  private cachedScrollPaddingTop: number | null = null;
+
   // Cached element tracking to avoid repeated querySelectorAll calls
   private preActiveLineElements: HTMLElement[] = [];
 
@@ -1198,87 +1862,19 @@ export class AmLyrics extends LitElement {
   // Bound handler references for proper event listener removal
   private _boundHandleUserScroll = this.handleUserScroll.bind(this);
 
-  private _boundHandleContainerScroll = this.handleContainerScroll.bind(this);
+  private _boundAnimateProgress = this.animateProgress.bind(this);
 
   connectedCallback() {
     super.connectedCallback();
-    document.addEventListener(
-      'visibilitychange',
-      this.handlePlaybackVisibility,
-    );
-    this.motionPreference = window.matchMedia(
-      '(prefers-reduced-motion: reduce)',
-    );
-    this.systemReducedMotion = this.motionPreference.matches;
-    this.motionPreference.addEventListener(
-      'change',
-      this.handleMotionPreference,
-    );
-    if (document.fonts?.status === 'loading') {
-      document.fonts.ready.then(() => {
-        if (this.isConnected && this.lyrics) this.applyCharacterKerning();
-      });
-    }
-    if (typeof IntersectionObserver !== 'undefined') {
-      this.hostVisibilityObserver = new IntersectionObserver(
-        entries => {
-          const entry = entries[entries.length - 1];
-          if (!entry) return;
-          const visible = entry.isIntersecting;
-          if (this.isHostVisible === visible) return;
-          this.isHostVisible = visible;
-          if (!visible) {
-            this.cancelPlaybackTick();
-          } else {
-            if (!this.paused && this.clockAdvancing) {
-              this.applyPlaybackTime(
-                this.estimatedPlaybackTime(),
-                false,
-                false,
-                false,
-              );
-            }
-            this.schedulePlaybackTick();
-          }
-        },
-        { rootMargin: '100px 0px', threshold: 0 },
-      );
-      this.hostVisibilityObserver.observe(this);
-    }
     this.fetchLyrics();
   }
 
   disconnectedCallback() {
-    this.cancelPlaybackTick();
-    this.hostVisibilityObserver?.disconnect();
-    this.hostVisibilityObserver = undefined;
-    this.clockAdvancing = false;
-    this.lastHostTime = undefined;
-    this.programmaticScrollUntil = 0;
-    this.heldPlaybackAnimations.clear();
-    document.removeEventListener(
-      'visibilitychange',
-      this.handlePlaybackVisibility,
-    );
-    this.finishLineRewind();
-    this.pendingLayoutOffsets.clear();
-    this.clearGapAnimations();
     super.disconnectedCallback();
-    this.motionPreference?.removeEventListener(
-      'change',
-      this.handleMotionPreference,
-    );
-    this.motionPreference = undefined;
-    this.cancelLineScrollAnimation();
-    this.lyricsContainer
-      ?.querySelectorAll<HTMLElement>('.native-motion')
-      .forEach(char => AmLyrics.clearCharacterMotion(char));
-    this.lyricsContainer
-      ?.querySelectorAll<HTMLElement>('.lyrics-word')
-      .forEach(word => {
-        AmLyrics.clearNormalWordMotion(word);
-        AmLyrics.clearWordWipe(word);
-      });
+    if (this.animationFrameId) {
+      cancelAnimationFrame(this.animationFrameId);
+      this.animationFrameId = undefined;
+    }
     if (this.userScrollTimeoutId) {
       clearTimeout(this.userScrollTimeoutId);
       this.userScrollTimeoutId = undefined;
@@ -1287,15 +1883,14 @@ export class AmLyrics extends LitElement {
       clearTimeout(this.clickSeekTimeout);
       this.clickSeekTimeout = undefined;
     }
-    if (this.tapFreezeTimeout) {
-      clearTimeout(this.tapFreezeTimeout);
-      this.tapFreezeTimeout = undefined;
+    if (this.scrollAnimationTimeout) {
+      clearTimeout(this.scrollAnimationTimeout);
+      this.scrollAnimationTimeout = undefined;
     }
-    if (this.scrollTimestampFrame !== undefined) {
-      cancelAnimationFrame(this.scrollTimestampFrame);
-      this.scrollTimestampFrame = undefined;
+    if (this.scrollUnlockTimeout) {
+      clearTimeout(this.scrollUnlockTimeout);
+      this.scrollUnlockTimeout = undefined;
     }
-    this.clearBackgroundExpandedLine();
     // Cancel any in-flight fetch requests
     this.fetchAbortController?.abort();
     this.fetchAbortController = undefined;
@@ -1309,111 +1904,30 @@ export class AmLyrics extends LitElement {
         'touchmove',
         this._boundHandleUserScroll,
       );
-      this.lyricsContainer.removeEventListener(
-        'scroll',
-        this._boundHandleContainerScroll,
-      );
     }
     this.preActiveLineElements = [];
-    this.clearPositionedLines();
+    this.positionedLineElements = [];
+    this.activeGapLineElements = [];
     this.visibilityObserver?.disconnect();
     this.visibilityObserver = undefined;
-    this.containerResizeObserver?.disconnect();
-    this.containerResizeObserver = undefined;
-    this.invalidateLayoutMetricsCache();
-  }
-
-  private invalidateLayoutMetricsCache(): void {
-    this.cachedScrollPaddingTop = undefined;
-    this.cachedContainerPaddingBottom = undefined;
-    this.cachedFooterMarginBottom = undefined;
-    AmLyrics.trackMotionMetrics = new WeakMap();
   }
 
   private async fetchLyrics() {
-    this.cancelPlaybackTick();
-    this.clockAdvancing = false;
-    this.lastHostTime = undefined;
-    this.programmaticScrollUntil = 0;
-    this.heldPlaybackAnimations.clear();
     // Cancel any in-flight fetch to prevent stale results from racing
     this.fetchAbortController?.abort();
     const controller = new AbortController();
     this.fetchAbortController = controller;
 
     this.isLoading = true;
-    this.sourceUpgrade = false;
     this.lyrics = undefined;
     this.lyricsSource = null;
     this.availableSources = [];
     this.currentSourceIndex = 0;
     this.isFetchingAlternatives = false;
-    this.sourceSwitchPending = false;
-    this.selectedSourceKey = null;
     this.hasFetchedAllProviders = false;
-    this.hasFetchedSpicyLyrics = false;
     this._updateFooter();
     try {
-      if (this.ttml) {
-        const parseResult = AmLyrics.parseTTML(this.ttml);
-        if (parseResult && parseResult.lines.length > 0) {
-          this.lyrics = parseResult.lines;
-          this.lyricsSource = 'Local';
-          if (parseResult.songwriters) {
-            this.songwriters = parseResult.songwriters;
-          }
-          this.availableSources = [
-            {
-              lines: this.lyrics,
-              source: 'Local',
-              originalTTML: this.ttml,
-              songwriters: this.songwriters,
-            },
-          ];
-          this.currentSourceIndex = 0;
-          this.hasFetchedAllProviders = true;
-          this._updateFooter();
-          await this.onLyricsLoaded();
-          return;
-        }
-      }
-
-      const lrcRedResult = await AmLyrics.fetchLyricsFromLrcRed(
-        this.songTitle?.trim() || '',
-        this.songArtist?.trim() || '',
-        this.isrc?.trim(),
-        {
-          album: this.songAlbum?.trim(),
-          durationMs: this.songDurationMs || this.duration,
-        },
-        this.query?.trim(),
-        controller.signal,
-      );
-      if (controller.signal.aborted) return;
-      if (
-        lrcRedResult &&
-        !lrcRedResult.byModel &&
-        AmLyrics.hasWordSyncedLyrics(lrcRedResult.lines)
-      ) {
-        this.availableSources = [lrcRedResult];
-        this.lyrics = lrcRedResult.lines;
-        this.lyricsSource = lrcRedResult.source;
-        if (lrcRedResult.songwriters) {
-          this.songwriters = lrcRedResult.songwriters;
-        }
-        this._updateFooter();
-        await this.onLyricsLoaded();
-        return;
-      }
-
-      this.isFetchingAlternatives = true;
-      if (lrcRedResult) {
-        await this.publishAvailableSources([lrcRedResult], controller.signal);
-      }
-
-      const resolvedMetadata = await this.resolveSongMetadata(
-        lrcRedResult?.metadata,
-      );
+      const resolvedMetadata = await this.resolveSongMetadata();
       // If a newer fetch was triggered while we awaited, bail out
       if (controller.signal.aborted) return;
 
@@ -1424,138 +1938,32 @@ export class AmLyrics extends LitElement {
         !this.query &&
         !this.isrc;
 
-      const collectedSources: YouLyPlusLyricsResult[] = lrcRedResult
-        ? [lrcRedResult]
-        : [];
-      const hasWordSync = (sources: YouLyPlusLyricsResult[]) =>
-        sources.some(s => !s.byModel && AmLyrics.hasWordSyncedLyrics(s.lines));
+      const collectedSources: YouLyPlusLyricsResult[] = [];
 
       if (resolvedMetadata?.metadata && !isMusicIdOnlyRequest) {
         const title = resolvedMetadata.metadata.title?.trim() || '';
         const artist = resolvedMetadata.metadata.artist?.trim() || '';
 
-        if (!lrcRedResult?.byModel) {
-          const biniResult = await AmLyrics.fetchLyricsFromBiniLyrics(
-            title,
-            artist,
-            resolvedMetadata.catalogIsrc,
-            resolvedMetadata.metadata,
-          );
-          if (controller.signal.aborted) return;
-          if (biniResult?.lines.length) {
-            collectedSources.push(biniResult);
-            await this.publishAvailableSources(
-              collectedSources,
-              controller.signal,
-            );
-          }
-        }
-      }
-
-      let spicyPromise: Promise<YouLyPlusLyricsResult | null> | null = null;
-      let spicySettled = false;
-      let spicyMergedIntoCollected = false;
-      let spicyResolved: YouLyPlusLyricsResult | null = null;
-      let fallbackLoopFinished = false;
-
-      if (lrcRedResult?.byModel || !hasWordSync(collectedSources)) {
-        const spicyIsrc = lrcRedResult?.isrc || resolvedMetadata.catalogIsrc;
-        const spicyCacheKeys = buildSpicyCacheKeys({
-          spotifyId: resolvedMetadata.spotifyId,
-          isrc: spicyIsrc,
-          appleMusicId: this.musicId,
-          title: resolvedMetadata.metadata?.title,
-          artist: resolvedMetadata.metadata?.artist,
-          durationMs: resolvedMetadata.metadata?.durationMs,
-        });
-        const cachedSpicy = getCachedSpicyLyrics(spicyCacheKeys);
-        if (cachedSpicy) {
-          this.hasFetchedSpicyLyrics = true;
-          spicyMergedIntoCollected = true;
-          collectedSources.push(cachedSpicy);
-          await this.publishAvailableSources(
-            collectedSources,
-            controller.signal,
-          );
-        } else if (!isSpicyDisabled()) {
-          spicyPromise = this.fetchLyricsFromSpicyLyrics(
-            resolvedMetadata.spotifyId,
-            controller.signal,
-            spicyIsrc,
-            resolvedMetadata.metadata,
-          ).then(res => {
-            spicySettled = true;
-            spicyResolved = res;
-            if (
-              fallbackLoopFinished &&
-              !spicyMergedIntoCollected &&
-              res &&
-              controller === this.fetchAbortController &&
-              !controller.signal.aborted &&
-              this.isConnected
-            ) {
-              spicyMergedIntoCollected = true;
-              this.publishAvailableSources(
-                [...this.availableSources, res],
-                controller.signal,
-              )
-                .then(publishedSpicy => {
-                  if (
-                    publishedSpicy &&
-                    !controller.signal.aborted &&
-                    !this.noAutoAlternates
-                  ) {
-                    return this.autoProcessLyrics();
-                  }
-                  return undefined;
-                })
-                .catch(() => {});
-            }
-            return res;
-          });
-
-          if (isSpicyVerified()) {
-            const immediateSpicy = await waitForSpicyOrChallengeYield(
-              spicyPromise,
-              FETCH_TIMEOUT_MS,
-              controller.signal,
-            );
-            if (controller.signal.aborted) return;
-            if (immediateSpicy) {
-              spicyMergedIntoCollected = true;
-              collectedSources.push(immediateSpicy);
-              await this.publishAvailableSources(
-                collectedSources,
-                controller.signal,
-              );
-            }
-          }
-        }
-      }
-
-      const unisonIsrc = lrcRedResult?.isrc || resolvedMetadata.catalogIsrc;
-      if (
-        (resolvedMetadata.metadata || unisonIsrc) &&
-        !isMusicIdOnlyRequest &&
-        !hasWordSync(collectedSources)
-      ) {
-        const unisonResult = await AmLyrics.fetchLyricsFromUnison(
+        const biniResult = await AmLyrics.fetchLyricsFromBiniLyrics(
+          title,
+          artist,
+          resolvedMetadata.catalogIsrc,
           resolvedMetadata.metadata,
-          unisonIsrc,
         );
-        if (unisonResult && unisonResult.lines.length > 0) {
-          collectedSources.push(unisonResult);
-          await this.publishAvailableSources(
-            collectedSources,
-            controller.signal,
-          );
+        if (biniResult && biniResult.lines.length > 0) {
+          collectedSources.push(biniResult);
         }
-        if (controller.signal.aborted) return;
-      }
 
-      if (resolvedMetadata?.metadata && !isMusicIdOnlyRequest) {
-        const { title, artist } = resolvedMetadata.metadata;
-        if (!hasWordSync(collectedSources)) {
+        if (collectedSources.length === 0) {
+          const unisonResult = await AmLyrics.fetchLyricsFromUnison(
+            resolvedMetadata.metadata,
+          );
+          if (unisonResult && unisonResult.lines.length > 0) {
+            collectedSources.push(unisonResult);
+          }
+        }
+
+        if (collectedSources.length === 0) {
           const youLyResults = await AmLyrics.fetchLyricsFromYouLyPlus(
             title,
             artist,
@@ -1566,26 +1974,11 @@ export class AmLyrics extends LitElement {
 
           if (youLyResults && youLyResults.length > 0) {
             collectedSources.push(...youLyResults);
-            await this.publishAvailableSources(
-              collectedSources,
-              controller.signal,
-            );
           }
-          if (controller.signal.aborted) return;
         }
       }
 
-      const hasLineSync = (sources: YouLyPlusLyricsResult[]) =>
-        sources.some(
-          s =>
-            AmLyrics.hasWordSyncedLyrics(s.lines) ||
-            (!s.byModel && AmLyrics.getTimingRank(s.lines) < 2),
-        );
-
-      if (
-        (collectedSources.length === 0 || !hasLineSync(collectedSources)) &&
-        resolvedMetadata?.metadata
-      ) {
+      if (collectedSources.length === 0 && resolvedMetadata?.metadata) {
         // Fallback: LRCLIB
         const lrclibResult = await AmLyrics.fetchLyricsFromLrclib(
           resolvedMetadata.metadata,
@@ -1610,28 +2003,6 @@ export class AmLyrics extends LitElement {
         }
       }
 
-      if (controller.signal.aborted) return;
-      if (spicySettled && spicyResolved && !spicyMergedIntoCollected) {
-        spicyMergedIntoCollected = true;
-        collectedSources.push(spicyResolved);
-      } else if (
-        collectedSources.length === 0 &&
-        spicyPromise &&
-        !spicySettled
-      ) {
-        const awaitedSpicy = await waitForSpicyOrChallengeYield(
-          spicyPromise,
-          FETCH_TIMEOUT_MS,
-          controller.signal,
-        );
-        if (controller.signal.aborted) return;
-        if (awaitedSpicy && !spicyMergedIntoCollected) {
-          spicyMergedIntoCollected = true;
-          collectedSources.push(awaitedSpicy);
-        }
-      }
-      fallbackLoopFinished = true;
-
       this.hasFetchedAllProviders =
         collectedSources.length === 0 ||
         collectedSources.some(
@@ -1639,13 +2010,17 @@ export class AmLyrics extends LitElement {
         );
       this._updateFooter();
 
-      const published = await this.publishAvailableSources(
-        collectedSources,
-        controller.signal,
-      );
-      if (controller.signal.aborted) return;
-      if (published) {
-        if (!this.noAutoAlternates) await this.autoProcessLyrics();
+      if (collectedSources.length > 0) {
+        this.availableSources = AmLyrics.mergeAndSortSources(collectedSources);
+
+        this.currentSourceIndex = 0;
+        const sourceResult = this.availableSources[0];
+        this.lyrics = sourceResult.lines;
+        this.lyricsSource = sourceResult.source;
+        if (sourceResult.songwriters) {
+          this.songwriters = sourceResult.songwriters;
+        }
+        await this.onLyricsLoaded();
         return;
       }
 
@@ -1655,421 +2030,192 @@ export class AmLyrics extends LitElement {
       // Only update loading state if this fetch wasn't superseded
       if (!controller.signal.aborted) {
         this.isLoading = false;
-        this.isFetchingAlternatives = false;
-        this.sourceSwitchPending = false;
-        this._updateFooter();
       }
     }
   }
 
-  private async publishAvailableSources(
-    sources: YouLyPlusLyricsResult[],
-    signal?: AbortSignal,
-  ): Promise<boolean> {
-    if (signal?.aborted) return false;
-    const previousSource = this.availableSources[this.findCurrentSourceIndex()];
-    this.availableSources = AmLyrics.mergeAndSortSources(sources);
-    const best = this.availableSources[0];
-    if (!best) return false;
-    let selected =
-      this.availableSources.find(
-        source =>
-          AmLyrics.getSourceKey(source.source) === this.selectedSourceKey,
-      ) || best;
-    if (this.sourceSwitchPending) {
-      const currentKey = AmLyrics.getSourceKey(this.lyricsSource);
-      const alternative = this.availableSources.find(
-        source => AmLyrics.getSourceKey(source.source) !== currentKey,
-      );
-      if (alternative) {
-        selected = alternative;
-        this.selectedSourceKey = AmLyrics.getSourceKey(selected.source);
-        this.sourceSwitchPending = false;
-      }
-    }
-    this.currentSourceIndex = this.availableSources.indexOf(selected);
-    this.isLoading = false;
-    if (
-      !this.lyrics ||
-      previousSource?.lines !== selected.lines ||
-      this.lyricsSource !== selected.source
-    ) {
-      this.sourceUpgrade = Boolean(this.lyrics);
-      this.lyrics = selected.lines;
-      this.lyricsSource = selected.source;
-      this.songwriters = selected.songwriters;
-      await this.onLyricsLoaded(false);
-    }
-    this._updateFooter();
-    return true;
-  }
-
-  private sourceUpgrade = false;
-
-  private async onLyricsLoaded(processAlternates = true) {
+  private async onLyricsLoaded() {
     this.activeLineIndices = [];
+    this.activeMainWordIndices.clear();
+    this.activeBackgroundWordIndices.clear();
+    this.mainWordProgress.clear();
+    this.backgroundWordProgress.clear();
+    this.mainWordAnimations.clear();
+    this.backgroundWordAnimations.clear();
     this.preActiveLineElements = [];
-    this.clearPositionedLines();
-    this.clearBackgroundExpandedLine();
+    this.positionedLineElements = [];
+    this.activeGapLineElements = [];
 
     if (this.lyricsContainer) {
-      this.programmaticScrollUntil = performance.now() + 100;
+      this.isProgrammaticScroll = true;
       this.lyricsContainer.scrollTop = 0;
+      window.setTimeout(() => {
+        this.isProgrammaticScroll = false;
+      }, 100);
     }
 
-    if (processAlternates && !this.noAutoAlternates)
-      await this.autoProcessLyrics();
+    await this.autoProcessLyrics();
   }
 
   private async autoProcessLyrics() {
-    if (this.noAutoAlternates) return;
     if (this.showRomanization) {
       await this.applyRomanization();
     }
-    if (this.showTranslation && !this.noAutoAlternates) {
+    if (this.showTranslation) {
       await this.applyTranslation();
     }
   }
 
-  private static hasWordSyncedLyrics(lines: LyricsLine[]): boolean {
-    return lines.some(
-      line =>
-        line.text.some(
-          s => s.text.trim() && (s.timestamp > 0 || s.endtime > 0),
-        ) &&
-        (line.isWordSynced ??
-          (line.text.length > 1 && !line.text.every(s => s.lineSynced))),
-    );
-  }
-
-  private static getTimingRank(lines: LyricsLine[]): number {
-    if (AmLyrics.hasWordSyncedLyrics(lines)) return 0;
-    return lines.some(
-      line =>
-        line.text.some(s => s.text.trim()) &&
-        (line.timestamp > 0 || line.endtime > 0),
-    )
-      ? 1
-      : 2;
-  }
-
-  private static getRankForCollected(sourceLabel: string): number {
-    const lower = sourceLabel.trim().toLowerCase();
-    if (lower === 'lrc.red') return 0;
-    // Spicy catalogue labels belong to Spicy, including "(Apple Music)".
-    if (lower.startsWith('spicy lyrics')) return 2.5;
-    if (lower.includes('apple')) return 1;
-    if (lower.includes('bini')) return 2;
-    if (lower.includes('unison')) return 3;
-    if (lower.includes('qq') || lower.includes('lyricsplus')) return 4;
-    if (lower.includes('musixmatch')) return 5;
-    if (lower.includes('lrclib')) return 6;
-    if (lower.includes('genius')) return 8;
-    return 7;
-  }
-
-  private static compareSources(
-    a: YouLyPlusLyricsResult,
-    b: YouLyPlusLyricsResult,
+  private static getRankForCollected(
+    sourceLabel: string,
+    parsedLines: any[],
   ): number {
-    // Word > line > plain; prefer non-model results within each timing tier.
-    return (
-      AmLyrics.getTimingRank(a.lines) - AmLyrics.getTimingRank(b.lines) ||
-      Number(Boolean(a.byModel)) - Number(Boolean(b.byModel)) ||
-      AmLyrics.getRankForCollected(a.source) -
-        AmLyrics.getRankForCollected(b.source)
+    const lower = sourceLabel.toLowerCase();
+    const hasWordSync = parsedLines.some(
+      (line: any) =>
+        line.text && Array.isArray(line.text) && line.text.length > 1,
     );
-  }
+    const isUnsynced =
+      parsedLines.length > 0 &&
+      parsedLines.every(
+        (line: any) => line.timestamp === 0 && line.endtime === 0,
+      );
+    const isQQ = lower.includes('qq') || lower.includes('lyricsplus');
 
-  private static getDisplaySourceLabel(sourceLabel: string): string {
-    return sourceLabel.toLowerCase().includes('lyricsplus')
-      ? 'QQ'
-      : sourceLabel;
-  }
+    if (lower.includes('apple') && hasWordSync) return 1;
+    if (lower.includes('bini') && hasWordSync) return 2;
+    if (lower.includes('unison') && hasWordSync) return 3;
+    if (isQQ && hasWordSync) return 4;
+    if (lower.includes('musixmatch') && hasWordSync) return 5;
+    if (lower.includes('lrclib') && hasWordSync) return 6;
+    if (hasWordSync) return 7;
 
-  private static getSourceKey(sourceLabel: string | null | undefined): string {
-    const lower = (sourceLabel || '').trim().toLowerCase();
-    if (!lower) return '';
-    if (lower.includes('lyricsplus') || lower === 'qq') return 'qq';
-    return lower.replace(/\s+/g, ' ');
+    if (lower.includes('apple') && !hasWordSync && !isUnsynced) return 8;
+    if (lower.includes('bini') && !hasWordSync && !isUnsynced) return 9;
+    if (lower.includes('unison') && !hasWordSync && !isUnsynced) return 10;
+    if (isQQ && !hasWordSync && !isUnsynced) return 11;
+    if (lower.includes('musixmatch') && !hasWordSync && !isUnsynced) return 12;
+    if (lower.includes('lrclib') && !hasWordSync && !isUnsynced) return 13;
+    if (!hasWordSync && !isUnsynced) return 14;
+
+    if (lower.includes('apple') && isUnsynced) return 15;
+    if (lower.includes('bini') && isUnsynced) return 16;
+    if (lower.includes('unison') && isUnsynced) return 17;
+    if (isQQ && isUnsynced) return 18;
+    if (lower.includes('musixmatch') && isUnsynced) return 19;
+    if (lower.includes('lrclib') && isUnsynced) return 20;
+    if (lower.includes('genius')) return 21;
+
+    return 30;
   }
 
   private static mergeAndSortSources(
-    collectedSources: YouLyPlusLyricsResult[],
-  ): YouLyPlusLyricsResult[] {
-    const uniqueSourcesMap = new Map<string, YouLyPlusLyricsResult>();
+    collectedSources: { lines: LyricsLine[]; source: string }[],
+  ): { lines: LyricsLine[]; source: string }[] {
+    const uniqueSourcesMap = new Map<
+      string,
+      { lines: LyricsLine[]; source: string }
+    >();
 
-    collectedSources.forEach(source => {
-      if (!source.lines.some(line => line.text.some(s => s.text.trim())))
-        return;
-      const key = AmLyrics.getSourceKey(source.source);
-      const previous = uniqueSourcesMap.get(key);
-      if (!previous || AmLyrics.compareSources(source, previous) < 0) {
-        uniqueSourcesMap.set(key, {
+    for (const source of collectedSources) {
+      const normalizedSource = source.source
+        .toLowerCase()
+        .includes('lyricsplus')
+        ? 'QQ'
+        : source.source;
+
+      if (!uniqueSourcesMap.has(normalizedSource)) {
+        uniqueSourcesMap.set(normalizedSource, {
           ...source,
-          source: AmLyrics.getDisplaySourceLabel(source.source),
+          source: normalizedSource,
         });
       }
-    });
-
-    return Array.from(uniqueSourcesMap.values()).sort(AmLyrics.compareSources);
-  }
-
-  private findCurrentSourceIndex(
-    sources = this.availableSources,
-    sourceLabel = this.lyricsSource,
-    lines = this.lyrics,
-  ): number {
-    const identityIndex = sources.findIndex(source => source.lines === lines);
-    if (identityIndex !== -1) return identityIndex;
-
-    const sourceKey = AmLyrics.getSourceKey(sourceLabel);
-    if (!sourceKey) return -1;
-
-    return sources.findIndex(
-      source => AmLyrics.getSourceKey(source.source) === sourceKey,
-    );
-  }
-
-  private static getNextSourceIndex(
-    sources: YouLyPlusLyricsResult[],
-    currentIndex: number,
-    currentSourceLabel: string | null,
-    currentLines: LyricsLine[] | undefined,
-  ): number {
-    if (sources.length <= 1) return -1;
-
-    if (currentIndex !== -1) {
-      return (currentIndex + 1) % sources.length;
     }
 
-    const currentKey = AmLyrics.getSourceKey(currentSourceLabel);
-    const fallbackIndex = sources.findIndex(
-      source =>
-        source.lines !== currentLines &&
-        AmLyrics.getSourceKey(source.source) !== currentKey,
+    return Array.from(uniqueSourcesMap.values()).sort(
+      (a, b) =>
+        AmLyrics.getRankForCollected(a.source, a.lines) -
+        AmLyrics.getRankForCollected(b.source, b.lines),
     );
-
-    return fallbackIndex === -1 ? 0 : fallbackIndex;
-  }
-
-  private async applySourceAtIndex(index: number) {
-    const sourceResult = this.availableSources[index];
-    if (!sourceResult) return;
-
-    this.currentSourceIndex = index;
-    this.sourceUpgrade = Boolean(this.lyrics);
-    this.lyrics = sourceResult.lines;
-    this.lyricsSource = sourceResult.source;
-    this.songwriters = sourceResult.songwriters;
-    await this.onLyricsLoaded();
   }
 
   private async switchSource() {
-    const controller = this.fetchAbortController;
-    if (this.availableSources.length > 1) {
-      const nextIndex = AmLyrics.getNextSourceIndex(
-        this.availableSources,
-        this.findCurrentSourceIndex(),
-        this.lyricsSource,
-        this.lyrics,
-      );
-      if (nextIndex !== -1) {
-        this.selectedSourceKey = AmLyrics.getSourceKey(
-          this.availableSources[nextIndex].source,
-        );
-        this.sourceSwitchPending = false;
-        await this.applySourceAtIndex(nextIndex);
-      }
-    } else if (!this.hasFetchedAllProviders) {
-      this.sourceSwitchPending = true;
-    }
+    if (this.isFetchingAlternatives) return;
 
-    if (
-      controller !== this.fetchAbortController ||
-      controller?.signal.aborted ||
-      this.isFetchingAlternatives ||
-      this.hasFetchedAllProviders
-    )
-      return;
+    if (!this.hasFetchedAllProviders) {
+      this.isFetchingAlternatives = true;
+      this._updateFooter();
+      try {
+        const resolvedMetadata = await this.resolveSongMetadata();
+        if (resolvedMetadata?.metadata) {
+          const newSources: YouLyPlusLyricsResult[] = [];
 
-    await this.discoverAlternativeSources();
-  }
-
-  private async discoverAlternativeSources(): Promise<void> {
-    const controller = this.fetchAbortController;
-    const isCurrent = () =>
-      this.isConnected &&
-      controller === this.fetchAbortController &&
-      !controller?.signal.aborted;
-    const publish = async (sources: YouLyPlusLyricsResult[]) => {
-      if (isCurrent() && sources.length)
-        await this.publishAvailableSources(
-          [...this.availableSources, ...sources],
-          controller?.signal,
-        );
-    };
-    let completed = false;
-
-    this.isFetchingAlternatives = true;
-    this._updateFooter();
-    try {
-      const resolvedMetadata = await this.resolveSongMetadata(
-        this.availableSources.find(s => s.source === 'lrc.red')?.metadata,
-      );
-      if (!isCurrent()) return;
-      if (
-        resolvedMetadata.metadata &&
-        !this.availableSources.some(s => s.byModel) &&
-        !this.availableSources.some(s =>
-          s.source.toLowerCase().includes('bini'),
-        )
-      ) {
-        const biniResult = await AmLyrics.fetchLyricsFromBiniLyrics(
-          resolvedMetadata.metadata.title,
-          resolvedMetadata.metadata.artist,
-          resolvedMetadata.catalogIsrc,
-          resolvedMetadata.metadata,
-        );
-        if (!isCurrent()) return;
-        if (biniResult) await publish([biniResult]);
-      }
-
-      if (!this.hasFetchedSpicyLyrics && !isSpicyDisabled()) {
-        const spicyIsrc =
-          this.availableSources.find(s => s.source === 'lrc.red')?.isrc ||
-          resolvedMetadata.catalogIsrc;
-        const spicyCacheKeys = buildSpicyCacheKeys({
-          spotifyId: resolvedMetadata.spotifyId,
-          isrc: spicyIsrc,
-          appleMusicId: this.musicId,
-          title: resolvedMetadata.metadata?.title,
-          artist: resolvedMetadata.metadata?.artist,
-          durationMs: resolvedMetadata.metadata?.durationMs,
-        });
-        const cachedSpicy = getCachedSpicyLyrics(spicyCacheKeys);
-        if (cachedSpicy) {
-          this.hasFetchedSpicyLyrics = true;
-          await publish([cachedSpicy]);
-        } else {
-          const spicyPromise = this.fetchLyricsFromSpicyLyrics(
-            resolvedMetadata.spotifyId,
-            controller?.signal,
-            spicyIsrc,
-            resolvedMetadata.metadata,
-          );
-          if (isSpicyVerified()) {
-            const spicyResult = await waitForSpicyOrChallengeYield(
-              spicyPromise,
-              FETCH_TIMEOUT_MS,
-              controller?.signal,
+          // Try LRCLIB if not fetched
+          if (
+            !this.availableSources.some(s =>
+              s.source.toLowerCase().includes('lrclib'),
+            )
+          ) {
+            const lrclibResult = await AmLyrics.fetchLyricsFromLrclib(
+              resolvedMetadata.metadata,
             );
-            if (!isCurrent()) return;
-            if (spicyResult) await publish([spicyResult]);
-          } else {
-            spicyPromise
-              .then(res => (res && isCurrent() ? publish([res]) : undefined))
-              .catch(() => {});
+            if (lrclibResult && lrclibResult.lines.length > 0) {
+              newSources.push({ lines: lrclibResult.lines, source: 'LRCLIB' });
+            }
+          }
+
+          if (
+            !this.availableSources.some(s =>
+              s.source.toLowerCase().includes('genius'),
+            )
+          ) {
+            const geniusResult = await AmLyrics.fetchLyricsFromGenius(
+              resolvedMetadata.metadata,
+            );
+            if (geniusResult && geniusResult.lines.length > 0) {
+              newSources.push({ lines: geniusResult.lines, source: 'Genius' });
+            }
+          }
+
+          if (newSources.length > 0) {
+            this.availableSources = AmLyrics.mergeAndSortSources([
+              ...this.availableSources,
+              ...newSources,
+            ]);
+            // Re-sync current index since sorting might shift elements
+            this.currentSourceIndex = this.availableSources.findIndex(
+              s => s.source === this.lyricsSource,
+            );
+            if (this.currentSourceIndex === -1) this.currentSourceIndex = 0;
           }
         }
-      }
-
-      const unisonIsrc =
-        this.availableSources.find(s => s.source === 'lrc.red')?.isrc ||
-        resolvedMetadata.catalogIsrc;
-      if (
-        (resolvedMetadata.metadata || unisonIsrc) &&
-        !this.availableSources.some(s =>
-          s.source.toLowerCase().includes('unison'),
-        )
-      ) {
-        const unisonResult = await AmLyrics.fetchLyricsFromUnison(
-          resolvedMetadata.metadata,
-          unisonIsrc,
-        );
-        if (!isCurrent()) return;
-        if (unisonResult && unisonResult.lines.length > 0)
-          await publish([unisonResult]);
-      }
-
-      if (resolvedMetadata.metadata) {
-        // Only a non-model Apple word result completes the KPoe upgrade search.
-        if (
-          !this.availableSources.some(
-            s =>
-              !s.byModel &&
-              AmLyrics.getRankForCollected(s.source) === 1 &&
-              AmLyrics.hasWordSyncedLyrics(s.lines),
-          )
-        ) {
-          const title = resolvedMetadata.metadata.title?.trim() || '';
-          const artist = resolvedMetadata.metadata.artist?.trim() || '';
-          const youLyResults = await AmLyrics.fetchLyricsFromYouLyPlus(
-            title,
-            artist,
-            resolvedMetadata.catalogIsrc,
-            resolvedMetadata.metadata,
-            true,
-          );
-          if (!isCurrent()) return;
-          if (youLyResults && youLyResults.length > 0) {
-            await publish(youLyResults);
-          }
-        }
-
-        // Try LRCLIB if not fetched
-        if (
-          !this.availableSources.some(s =>
-            s.source.toLowerCase().includes('lrclib'),
-          )
-        ) {
-          const lrclibResult = await AmLyrics.fetchLyricsFromLrclib(
-            resolvedMetadata.metadata,
-          );
-          if (!isCurrent()) return;
-          if (lrclibResult && lrclibResult.lines.length > 0) {
-            await publish([{ ...lrclibResult, source: 'LRCLIB' }]);
-          }
-        }
-
-        if (
-          !this.availableSources.some(s =>
-            s.source.toLowerCase().includes('genius'),
-          )
-        ) {
-          const geniusResult = await AmLyrics.fetchLyricsFromGenius(
-            resolvedMetadata.metadata,
-          );
-          if (!isCurrent()) return;
-          if (geniusResult && geniusResult.lines.length > 0) {
-            await publish([{ ...geniusResult, source: 'Genius' }]);
-          }
-        }
-      }
-      completed = true;
-    } catch (error) {
-      // Keep available sources usable and allow another discovery attempt.
-      // eslint-disable-next-line no-console
-      console.warn('Alternative lyrics search failed', error);
-    } finally {
-      if (isCurrent()) {
-        this.hasFetchedAllProviders = completed;
+      } finally {
+        this.hasFetchedAllProviders = true;
         this.isFetchingAlternatives = false;
-        this.sourceSwitchPending = false;
         this._updateFooter();
       }
     }
+
+    if (this.availableSources.length > 1) {
+      this.currentSourceIndex =
+        (this.currentSourceIndex + 1) % this.availableSources.length;
+      const sourceResult = this.availableSources[this.currentSourceIndex];
+      this.lyrics = sourceResult.lines;
+      this.lyricsSource = sourceResult.source;
+      if (sourceResult.songwriters) {
+        this.songwriters = sourceResult.songwriters;
+      }
+      await this.onLyricsLoaded();
+    }
   }
 
-  private async resolveSongMetadata(
-    fallback?: SongMetadata,
-  ): Promise<ResolvedMetadata> {
+  private async resolveSongMetadata(): Promise<ResolvedMetadata> {
     const metadata: SongMetadata = {
-      title: this.songTitle?.trim() || fallback?.title || '',
-      artist: this.songArtist?.trim() || fallback?.artist || '',
-      album: this.songAlbum?.trim() || fallback?.album,
+      title: this.songTitle?.trim() ?? '',
+      artist: this.songArtist?.trim() ?? '',
+      album: this.songAlbum?.trim() || undefined,
       songwriters: this.songwriters?.trim() || undefined,
-      durationMs: fallback?.durationMs,
+      durationMs: undefined,
     };
 
     if (typeof this.songDurationMs === 'number' && this.songDurationMs > 0) {
@@ -2161,179 +2307,7 @@ export class AmLyrics extends LitElement {
       appleId,
       appleSong,
       catalogIsrc,
-      spotifyId: this.spotifyId?.trim() || catalogResult?.id?.spotify,
     };
-  }
-
-  private static spotifyToken?: { value: string; expiresAt: number };
-
-  private static spotifyTokenRequest?: Promise<string | null>;
-
-  private static async lookupSpotifyIdByIsrc(
-    isrc: string,
-    signal: AbortSignal,
-  ): Promise<string | undefined> {
-    if (signal.aborted) return undefined;
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    signal.addEventListener('abort', abort, { once: true });
-    const timeout = setTimeout(abort, BINIMUM_LOOKUP_TIMEOUT_MS);
-    try {
-      const response = await fetch(
-        `https://link.binimum.org/api/v1/isrc/${encodeURIComponent(isrc.trim())}`,
-        { signal: controller.signal },
-      );
-      if (!response.ok) return undefined;
-      const data = await response.json();
-      return typeof data?.spotify === 'string' &&
-        /^[A-Za-z0-9]{22}$/.test(data.spotify)
-        ? data.spotify
-        : undefined;
-    } catch {
-      return undefined;
-    } finally {
-      clearTimeout(timeout);
-      signal.removeEventListener('abort', abort);
-    }
-  }
-
-  private static async getSpotifyToken(): Promise<string | null> {
-    if (AmLyrics.spotifyToken && AmLyrics.spotifyToken.expiresAt > Date.now())
-      return AmLyrics.spotifyToken.value;
-    if (AmLyrics.spotifyTokenRequest) return AmLyrics.spotifyTokenRequest;
-
-    // Share one request across component instances; a track change must not
-    // cancel a refresh that another instance is still waiting for.
-    AmLyrics.spotifyTokenRequest = (async () => {
-      const requestedAt = Date.now();
-      try {
-        const response = await fetchWithTimeout(SPOTIFY_TOKEN_URL, {
-          method: 'POST',
-        });
-        if (!response.ok) return null;
-        const payload = await response.json();
-        const lifetime = payload.expires_in * 1000;
-        if (
-          typeof payload.access_token !== 'string' ||
-          !payload.access_token.trim() ||
-          !Number.isFinite(lifetime) ||
-          lifetime <= 0
-        )
-          return null;
-        AmLyrics.spotifyToken = {
-          value: payload.access_token,
-          expiresAt: requestedAt + lifetime - Math.min(30000, lifetime * 0.1),
-        };
-        return AmLyrics.spotifyToken.value;
-      } catch {
-        return null;
-      }
-    })();
-    try {
-      return await AmLyrics.spotifyTokenRequest;
-    } finally {
-      AmLyrics.spotifyTokenRequest = undefined;
-    }
-  }
-
-  private async fetchLyricsFromSpicyLyrics(
-    spotifyId?: string,
-    signal?: AbortSignal,
-    isrc?: string,
-    metadata?: SongMetadata,
-  ): Promise<YouLyPlusLyricsResult | null> {
-    this.hasFetchedSpicyLyrics = true;
-    if (signal?.aborted) return null;
-
-    const lookupSpotifyIdFallback = async (): Promise<string | undefined> => {
-      const lookupController = new AbortController();
-      const abort = () => lookupController.abort();
-      if (signal?.aborted) return undefined;
-      signal?.addEventListener('abort', abort, { once: true });
-      const timeout = setTimeout(abort, FETCH_TIMEOUT_MS);
-      try {
-        let trackId = spotifyId;
-        if (!trackId && isrc) {
-          trackId = await AmLyrics.lookupSpotifyIdByIsrc(
-            isrc,
-            lookupController.signal,
-          );
-          if (lookupController.signal.aborted) return undefined;
-        }
-        if (!trackId) {
-          let searchTerm = isrc ? `isrc:${isrc}` : '';
-          if (!searchTerm && metadata?.title && metadata.artist)
-            searchTerm = `track:${metadata.title} artist:${metadata.artist}`;
-          if (!searchTerm) return undefined;
-          const search = new URLSearchParams({
-            q: searchTerm,
-            type: 'track',
-            limit: isrc ? '1' : '5',
-          });
-          let token = await AmLyrics.getSpotifyToken();
-          if (!token || lookupController.signal.aborted) return undefined;
-          const lookupTrack = (accessToken: string) =>
-            fetch(`https://api.spotify.com/v1/search?${search}`, {
-              signal: lookupController.signal,
-              headers: { Authorization: `Bearer ${accessToken}` },
-            });
-          let lookup = await lookupTrack(token);
-          if (lookup.status === 401) {
-            if (AmLyrics.spotifyToken?.value === token)
-              AmLyrics.spotifyToken = undefined;
-            token = await AmLyrics.getSpotifyToken();
-            if (!token || lookupController.signal.aborted) return undefined;
-            lookup = await lookupTrack(token);
-          }
-          if (!lookup.ok) return undefined;
-          const result = await lookup.json();
-          const tracks = Array.isArray(result?.tracks?.items)
-            ? result.tracks.items
-            : [];
-          const normalize = (value: string) =>
-            value.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
-          const match = isrc
-            ? tracks.find(
-                (track: any) =>
-                  !track.external_ids?.isrc ||
-                  track.external_ids.isrc.toUpperCase() === isrc.toUpperCase(),
-              )
-            : tracks.find(
-                (track: any) =>
-                  normalize(track.name || '') === normalize(metadata!.title) &&
-                  track.artists?.some(
-                    (artist: any) =>
-                      normalize(artist.name || '') ===
-                      normalize(metadata!.artist),
-                  ) &&
-                  (!metadata!.durationMs ||
-                    Math.abs(track.duration_ms - metadata!.durationMs) <= 3000),
-              );
-          trackId = match?.id;
-        }
-        return trackId && /^[A-Za-z0-9]{22}$/.test(trackId)
-          ? trackId
-          : undefined;
-      } catch {
-        return undefined;
-      } finally {
-        clearTimeout(timeout);
-        signal?.removeEventListener('abort', abort);
-      }
-    };
-
-    return fetchSpicyLyricsViaSdk({
-      key: SPICY_LYRICS_CLIENT_KEY,
-      spotifyId,
-      isrc,
-      appleMusicId: this.musicId,
-      title: metadata?.title,
-      artist: metadata?.artist,
-      album: metadata?.album,
-      durationMs: metadata?.durationMs,
-      signal,
-      fallbackLookupSpotifyId: lookupSpotifyIdFallback,
-    });
   }
 
   private static parseQueryMetadata(
@@ -2415,160 +2389,6 @@ export class AmLyrics extends LitElement {
     return null;
   }
 
-  private static async fetchLyricsFromLrcRed(
-    title: string,
-    artist: string,
-    isrc?: string,
-    metadata: { durationMs?: number; album?: string } = {},
-    searchQuery = '',
-    signal: AbortSignal | undefined = undefined,
-  ): Promise<YouLyPlusLyricsResult | null> {
-    if (signal?.aborted) return null;
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    signal?.addEventListener('abort', abort, { once: true });
-    const timeoutId = setTimeout(() => controller.abort(), LRC_RED_TIMEOUT_MS);
-    try {
-      const fetchSong = async (trackIsrc: string) => {
-        try {
-          const response = await fetch(
-            `https://lrc.red/s/${encodeURIComponent(trackIsrc)}.song.json`,
-            { signal: controller.signal },
-          );
-          if (!response.ok) return null;
-          const song = await response.json();
-          // The JSON also carries the original TTML, including its alternates
-          // and background vocals. Keep that for lossless rendering/downloads.
-          const originalTTML =
-            typeof song.source === 'string' ? song.source : undefined;
-          const parsed = originalTTML ? AmLyrics.parseTTML(originalTTML) : null;
-          const lines = parsed?.lines.length
-            ? parsed.lines
-            : AmLyrics.parseLrcRedJson(song);
-          if (!lines.length) return null;
-          return {
-            lines,
-            source: 'lrc.red',
-            originalTTML,
-            byModel: song.byModel === true,
-            isrc: trackIsrc,
-            metadata:
-              typeof song.title === 'string' && typeof song.artist === 'string'
-                ? {
-                    title: song.title,
-                    artist: song.artist,
-                    album:
-                      typeof song.album === 'string' ? song.album : undefined,
-                    durationMs: secondsToMs(song.duration) || undefined,
-                  }
-                : undefined,
-            songwriters: Array.isArray(song.songwriters)
-              ? song.songwriters.join(', ')
-              : parsed?.songwriters,
-          };
-        } catch {
-          return null;
-        }
-      };
-
-      if (isrc) {
-        const result = await fetchSong(isrc);
-        if (result) return result;
-        if (controller.signal.aborted) return null;
-      }
-
-      let url: string;
-      if (title && artist) {
-        const params = new URLSearchParams({ track: title, artist });
-        if (metadata.album) params.set('album', metadata.album);
-        if (
-          metadata.durationMs &&
-          Number.isFinite(metadata.durationMs) &&
-          metadata.durationMs > 0
-        ) {
-          params.set(
-            'duration',
-            Math.round(metadata.durationMs / 1000).toString(),
-          );
-        }
-        url = `https://lrc.red/match.json?${params.toString()}`;
-      } else if (searchQuery) {
-        url = `https://lrc.red/search.json?${new URLSearchParams({ q: searchQuery })}`;
-      } else {
-        return null;
-      }
-
-      try {
-        const response = await fetch(url, { signal: controller.signal });
-        if (!response.ok) return null;
-        const payload = await response.json();
-        const hit = Array.isArray(payload?.hits) ? payload.hits[0] : undefined;
-        if (typeof hit?.isrc === 'string' && hit.isrc.trim()) {
-          return await fetchSong(hit.isrc.trim());
-        }
-      } catch {
-        // Continue with the existing providers when lrc.red is unavailable.
-      }
-      return null;
-    } finally {
-      clearTimeout(timeoutId);
-      signal?.removeEventListener('abort', abort);
-    }
-  }
-
-  private static parseLrcRedJson(song: any): LyricsLine[] {
-    const entries = song?.lyrics?.lines;
-    if (!Array.isArray(entries)) return [];
-    return entries.flatMap((line: any): LyricsLine[] => {
-      if (typeof line?.text !== 'string' || !line.text.trim()) return [];
-      const timestamp = secondsToMs(line.begin);
-      const endtime = secondsToMs(line.end, timestamp);
-      const wordSynced =
-        song.lyrics.sync === 'word' &&
-        Array.isArray(line.words) &&
-        line.words.length > 0;
-      const text: Syllable[] = wordSynced
-        ? line.words.flatMap((word: any[], wordIndex: number) =>
-            Array.isArray(word)
-              ? word.map((syllable: any, index: number) => {
-                  const part = index < word.length - 1;
-                  const space =
-                    !part && wordIndex < line.words.length - 1 ? ' ' : '';
-                  return {
-                    text: `${syllable.text || ''}${space}`,
-                    part,
-                    timestamp: secondsToMs(syllable.begin, timestamp),
-                    endtime: secondsToMs(syllable.end, endtime),
-                  };
-                })
-              : [],
-          )
-        : [
-            {
-              text: line.text,
-              part: false,
-              timestamp,
-              endtime,
-              lineSynced: true,
-            },
-          ];
-      return text.length
-        ? [
-            {
-              text,
-              background: false,
-              backgroundText: [],
-              oppositeTurn: line.voice === 'b',
-              agentId: line.voice,
-              timestamp,
-              endtime,
-              isWordSynced: wordSynced,
-            },
-          ]
-        : [];
-    });
-  }
-
   private static async fetchLyricsFromBiniLyrics(
     title: string,
     artist: string,
@@ -2628,7 +2448,6 @@ export class AmLyrics extends LitElement {
               return {
                 lines: parseResult.lines,
                 source: 'BiniLyrics',
-                originalTTML: ttmlText,
                 songwriters: parseResult.songwriters,
               };
             }
@@ -2672,6 +2491,45 @@ export class AmLyrics extends LitElement {
       params.append('source', DEFAULT_KPOE_SOURCE_ORDER);
     }
 
+    const getRank = (sourceLabel: string, parsedLines: any[]): number => {
+      const lower = sourceLabel.toLowerCase();
+      const hasWordSync = parsedLines.some(
+        (line: any) =>
+          line.text && Array.isArray(line.text) && line.text.length > 1,
+      );
+
+      const isUnsynced =
+        parsedLines.length > 0 &&
+        parsedLines.every(
+          (line: any) => line.timestamp === 0 && line.endtime === 0,
+        );
+
+      const isQQ = lower.includes('qq') || lower.includes('lyricsplus');
+
+      if (lower.includes('apple') && hasWordSync) return 1;
+      if (lower.includes('bini') && hasWordSync) return 2;
+      if (lower.includes('unison') && hasWordSync) return 3;
+      if (isQQ && hasWordSync) return 4;
+      if (lower.includes('musixmatch') && hasWordSync) return 5;
+      if (hasWordSync) return 6;
+
+      if (lower.includes('apple') && !hasWordSync && !isUnsynced) return 7;
+      if (lower.includes('bini') && !hasWordSync && !isUnsynced) return 8;
+      if (lower.includes('unison') && !hasWordSync && !isUnsynced) return 9;
+      if (isQQ && !hasWordSync && !isUnsynced) return 10;
+      if (lower.includes('musixmatch') && !hasWordSync && !isUnsynced)
+        return 11;
+      if (!hasWordSync && !isUnsynced) return 12;
+
+      if (lower.includes('apple') && isUnsynced) return 13;
+      if (lower.includes('bini') && isUnsynced) return 14;
+      if (lower.includes('unison') && isUnsynced) return 15;
+      if (isQQ && isUnsynced) return 16;
+      if (lower.includes('musixmatch') && isUnsynced) return 17;
+
+      return 30;
+    };
+
     const allResults: YouLyPlusLyricsResult[] = [];
 
     if (!skipBiniCache) {
@@ -2683,11 +2541,7 @@ export class AmLyrics extends LitElement {
       );
       if (biniResult) {
         allResults.push(biniResult);
-        if (
-          !biniResult.byModel &&
-          AmLyrics.hasWordSyncedLyrics(biniResult.lines)
-        )
-          return allResults;
+        return allResults;
       }
     }
 
@@ -2722,13 +2576,13 @@ export class AmLyrics extends LitElement {
             payload?.metadata?.provider ||
             'LyricsPlus (KPoe)';
 
-          const rank = AmLyrics.getRankForCollected(sourceLabel);
+          const rank = getRank(sourceLabel, lines);
           const result = { lines, source: sourceLabel };
 
           allResults.push(result);
 
           // If source is Apple synced, we have the best so we can just immediately break the sweep
-          if (rank === 1 && AmLyrics.hasWordSyncedLyrics(lines)) {
+          if (rank === 1) {
             break;
           }
         }
@@ -2738,10 +2592,7 @@ export class AmLyrics extends LitElement {
     // If we haven't found a completely synced result (rank 1 or 2) among the servers,
     // force an explicit query against lyricsplus.binimum.org looking for word lyrics
     const hasHighRankResult = allResults.some(
-      r =>
-        AmLyrics.getRankForCollected(r.source) <= 2 &&
-        !r.byModel &&
-        AmLyrics.hasWordSyncedLyrics(r.lines),
+      r => getRank(r.source, r.lines) <= 2,
     );
 
     if (!hasHighRankResult) {
@@ -2757,7 +2608,10 @@ export class AmLyrics extends LitElement {
               payload?.metadata?.source ||
               payload?.metadata?.provider ||
               'LyricsPlus (KPoe)';
-            const hasWordSync = lines && AmLyrics.hasWordSyncedLyrics(lines);
+            const hasWordSync = lines?.some(
+              (line: any) =>
+                line.text && Array.isArray(line.text) && line.text.length > 1,
+            );
             if (lines && lines.length > 0 && hasWordSync) {
               allResults.push({ lines, source: sourceLabel });
             }
@@ -2768,7 +2622,7 @@ export class AmLyrics extends LitElement {
       }
     }
 
-    return AmLyrics.mergeAndSortSources(allResults);
+    return allResults;
   }
 
   /**
@@ -2854,7 +2708,7 @@ export class AmLyrics extends LitElement {
         `https://lrclib.net/api/search?${params.toString()}`,
         {
           headers: {
-            'Lrclib-Client': `am-lyrics/${VERSION} (https://github.com/uimaxbai/apple-music-web-components)`,
+            'User-Agent': `apple-music-web-components/${VERSION}`,
           },
         },
       );
@@ -2965,22 +2819,19 @@ export class AmLyrics extends LitElement {
   }
 
   private static async fetchLyricsFromUnison(
-    metadata?: SongMetadata,
-    isrc?: string,
+    metadata: SongMetadata,
   ): Promise<YouLyPlusLyricsResult | null> {
-    const title = metadata?.title?.trim();
-    const artist = metadata?.artist?.trim();
-    const recordingIsrc = isrc?.trim();
-    if (!recordingIsrc && (!title || !artist)) return null;
+    const title = metadata.title?.trim();
+    const artist = metadata.artist?.trim();
+    if (!title || !artist) return null;
 
     const params = new URLSearchParams();
-    if (recordingIsrc) params.append('isrc', recordingIsrc);
-    if (title) params.append('song', title);
-    if (artist) params.append('artist', artist);
-    if (metadata?.album) {
+    params.append('song', title);
+    params.append('artist', artist);
+    if (metadata.album) {
       params.append('album', metadata.album);
     }
-    if (metadata?.durationMs && metadata.durationMs > 0) {
+    if (metadata.durationMs && metadata.durationMs > 0) {
       params.append(
         'duration',
         Math.round(metadata.durationMs / 1000).toString(),
@@ -2997,36 +2848,6 @@ export class AmLyrics extends LitElement {
       if (!data.success || !data.data?.lyrics) return null;
 
       const lyricsData = data.data;
-      const { submitter } = lyricsData;
-      const attribution: Partial<YouLyPlusLyricsResult> = {
-        confidence:
-          typeof lyricsData.confidence === 'string'
-            ? lyricsData.confidence
-            : undefined,
-        matchScore:
-          typeof lyricsData.matchScore === 'number' &&
-          Number.isFinite(lyricsData.matchScore)
-            ? lyricsData.matchScore
-            : undefined,
-        matchedBy:
-          typeof lyricsData.matchedBy === 'string'
-            ? lyricsData.matchedBy
-            : undefined,
-        contributors:
-          typeof submitter?.displayName === 'string' &&
-          submitter.displayName.trim()
-            ? [
-                {
-                  username: submitter.displayName.trim(),
-                  url:
-                    typeof submitter.keyId === 'string'
-                      ? `https://unison.betterlyrics.org/curator/${encodeURIComponent(submitter.keyId)}`
-                      : undefined,
-                  roles: ['Lyric author'],
-                },
-              ]
-            : undefined,
-      };
       const format = lyricsData.format || 'lrc';
       const syncType = lyricsData.syncType || 'linesync';
       const lyricsText = lyricsData.lyrics;
@@ -3038,7 +2859,6 @@ export class AmLyrics extends LitElement {
             lines: parseResult.lines,
             source: 'Unison',
             songwriters: parseResult.songwriters,
-            ...attribution,
           };
         }
       }
@@ -3061,12 +2881,12 @@ export class AmLyrics extends LitElement {
                 isWordSynced: false,
               }),
             );
-            return { lines, source: 'Unison (unsynced)', ...attribution };
+            return { lines, source: 'Unison (unsynced)' };
           }
         } else {
           const lines = AmLyrics.parseLrcSubtitles(lyricsText);
           if (lines.length > 0) {
-            return { lines, source: 'Unison', ...attribution };
+            return { lines, source: 'Unison' };
           }
         }
       }
@@ -3143,267 +2963,6 @@ export class AmLyrics extends LitElement {
     return lineSideAssignments;
   }
 
-  private static parseTTMLTime(value: string | null, fallback = 0): number {
-    if (!value) return fallback;
-    const normalized = value.trim().toLowerCase();
-    const unitMatch = normalized.match(/^(-?\d+(?:\.\d+)?)(ms|h|m|s)$/);
-
-    if (unitMatch) {
-      const amount = Number(unitMatch[1]);
-      const multipliers: Record<string, number> = {
-        ms: 1,
-        s: 1000,
-        m: 60_000,
-        h: 3_600_000,
-      };
-      return Math.max(0, Math.round(amount * multipliers[unitMatch[2]]));
-    }
-
-    const parts = normalized.split(':').map(Number);
-    if (parts.some(part => !Number.isFinite(part))) return fallback;
-
-    let seconds = 0;
-    if (parts.length === 3) {
-      seconds = parts[0] * 3600 + parts[1] * 60 + parts[2];
-    } else if (parts.length === 2) {
-      seconds = parts[0] * 60 + parts[1];
-    } else if (parts.length === 1) {
-      [seconds] = parts;
-    } else {
-      return fallback;
-    }
-
-    return Math.max(0, Math.round(seconds * 1000));
-  }
-
-  private static isRightToLeftLanguage(language: string | null): boolean {
-    if (!language) return false;
-    const primaryLanguage = language.toLowerCase().split(/[-_]/)[0];
-    return ['ar', 'dv', 'fa', 'he', 'ku', 'ps', 'ur', 'yi'].includes(
-      primaryLanguage,
-    );
-  }
-
-  private static isTTMLBackgroundElement(element: Element | null): boolean {
-    if (!element) return false;
-    return (
-      element.getAttribute('ttm:role') === 'x-bg' ||
-      element.getAttributeNS('http://www.w3.org/ns/ttml#metadata', 'role') ===
-        'x-bg'
-    );
-  }
-
-  private static rangesOverlap(
-    aStart: number,
-    aEnd: number,
-    bStart: number,
-    bEnd: number,
-  ): boolean {
-    if (aStart < aEnd && bStart < bEnd) {
-      return bEnd > aStart && aEnd > bStart;
-    }
-    return aStart === bStart && aEnd === bEnd;
-  }
-
-  private static toTransliterationTokens(
-    items?: Array<{
-      time?: number;
-      endTime?: number;
-      text: string;
-      isWordEnd?: boolean;
-    }>,
-  ): TransliterationToken[] | undefined {
-    if (!items?.length) return undefined;
-    const tokens: TransliterationToken[] = [];
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i];
-      const trimmed = item.text.trim();
-      if (
-        trimmed &&
-        typeof item.time === 'number' &&
-        Number.isFinite(item.time) &&
-        typeof item.endTime === 'number' &&
-        Number.isFinite(item.endTime)
-      ) {
-        const nextText = items[i + 1]?.text || '';
-        const hasWordEnd =
-          item.isWordEnd ??
-          (i === items.length - 1 ||
-            /\s$/.test(item.text) ||
-            /^\s/.test(nextText));
-        tokens.push({
-          text: trimmed,
-          timestamp: item.time,
-          endtime: Math.max(item.time, item.endTime),
-          isWordEnd: hasWordEnd,
-        });
-      }
-    }
-    return tokens.length ? tokens : undefined;
-  }
-
-  private static joinOverlappingTokenTexts(texts: string[]): string {
-    let joined = '';
-    for (let i = 0; i < texts.length; i += 1) {
-      const chunk = texts[i];
-      if (!joined) {
-        joined = chunk;
-      } else if (!/\s$/.test(joined) && !/^\s/.test(chunk)) {
-        joined += ` ${chunk}`;
-      } else {
-        joined += chunk;
-      }
-    }
-    return joined;
-  }
-
-  private static applyTransliterationToSyllables(
-    syllables: Syllable[],
-    syllabusItems?: Array<{
-      time?: number;
-      endTime?: number;
-      text: string;
-    }>,
-    fallbackText?: string,
-  ): void {
-    if (!syllables.length) return;
-
-    if (syllabusItems && syllabusItems.length > 0) {
-      const hasTimedIntervals = syllabusItems.some(
-        item =>
-          typeof item.time === 'number' &&
-          Number.isFinite(item.time) &&
-          typeof item.endTime === 'number' &&
-          Number.isFinite(item.endTime) &&
-          item.endTime > item.time,
-      );
-
-      if (hasTimedIntervals) {
-        let overlapMatchedCount = 0;
-        for (let sIdx = 0; sIdx < syllables.length; sIdx += 1) {
-          const syl = syllables[sIdx];
-          const overlappingTexts: string[] = [];
-          for (let tIdx = 0; tIdx < syllabusItems.length; tIdx += 1) {
-            const item = syllabusItems[tIdx];
-            if (
-              typeof item.time === 'number' &&
-              Number.isFinite(item.time) &&
-              typeof item.endTime === 'number' &&
-              Number.isFinite(item.endTime) &&
-              AmLyrics.rangesOverlap(
-                syl.timestamp,
-                syl.endtime,
-                item.time,
-                Math.max(item.time, item.endTime),
-              )
-            ) {
-              overlappingTexts.push(item.text);
-            }
-          }
-          if (overlappingTexts.length > 0) {
-            syl.romanizedText =
-              AmLyrics.joinOverlappingTokenTexts(overlappingTexts);
-            overlapMatchedCount += 1;
-          }
-        }
-        if (overlapMatchedCount > 0) {
-          return;
-        }
-      }
-
-      if (syllabusItems.length === syllables.length) {
-        syllables.forEach((syl, mapIdx) => {
-          const target = syl;
-          target.romanizedText = syllabusItems[mapIdx].text;
-        });
-        return;
-      }
-
-      const matched = new Map<number, string>();
-      const usedSyllables = new Set<number>();
-      for (let i = 0; i < syllabusItems.length; i += 1) {
-        const item = syllabusItems[i];
-        const itemTime = item.time;
-        if (typeof itemTime === 'number' && Number.isFinite(itemTime)) {
-          let bestIdx = -1;
-          let bestDiff = Infinity;
-          for (let sIdx = 0; sIdx < syllables.length; sIdx += 1) {
-            if (!usedSyllables.has(sIdx)) {
-              const diff = Math.abs(syllables[sIdx].timestamp - itemTime);
-              if (diff <= 35 && diff < bestDiff) {
-                bestDiff = diff;
-                bestIdx = sIdx;
-              }
-            }
-          }
-          if (bestIdx !== -1) {
-            usedSyllables.add(bestIdx);
-            matched.set(bestIdx, item.text);
-          }
-        }
-      }
-      if (matched.size >= Math.min(syllables.length, syllabusItems.length)) {
-        matched.forEach((text, sIdx) => {
-          const target = syllables[sIdx];
-          target.romanizedText = text;
-        });
-        return;
-      }
-    }
-
-    if (!fallbackText) return;
-    const romanWords = fallbackText.trim().split(/\s+/).filter(Boolean);
-    if (!romanWords.length) return;
-
-    const syllableGroups: number[][] = [];
-    for (let si = 0; si < syllables.length; si += 1) {
-      if (si > 0 && syllables[si - 1].part && syllableGroups.length > 0) {
-        syllableGroups[syllableGroups.length - 1].push(si);
-      } else {
-        syllableGroups.push([si]);
-      }
-    }
-
-    const isCJK = /[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/.test(
-      syllables.map(s => s.text).join(''),
-    );
-
-    if (romanWords.length === syllables.length) {
-      syllables.forEach((syl, mapIdx) => {
-        const target = syl;
-        target.romanizedText = romanWords[mapIdx];
-      });
-    } else if (romanWords.length === syllableGroups.length) {
-      syllableGroups.forEach((group, gi) => {
-        const target = syllables[group[0]];
-        target.romanizedText = romanWords[gi];
-      });
-    } else if (isCJK) {
-      let romanIdx = 0;
-      for (let si = 0; si < syllables.length; si += 1) {
-        const target = syllables[si];
-        const cjkChars =
-          target.text.match(
-            /[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/g,
-          ) || [];
-        let needed = cjkChars.length;
-        if (
-          needed === 0 &&
-          /[A-Za-z0-9]/.test(target.text) &&
-          romanIdx < romanWords.length
-        ) {
-          needed = 1;
-        }
-        if (needed > 0 && romanIdx < romanWords.length) {
-          target.romanizedText = romanWords
-            .slice(romanIdx, romanIdx + needed)
-            .join(' ');
-          romanIdx += needed;
-        }
-      }
-    }
-  }
-
   private static parseTTML(
     ttmlString: string,
   ): { lines: LyricsLine[]; songwriters?: string } | null {
@@ -3411,30 +2970,9 @@ export class AmLyrics extends LitElement {
       const parser = new DOMParser();
       const doc = parser.parseFromString(ttmlString, 'text/xml');
 
-      const translations: Record<string, { main?: string; bg?: string }> = {};
-      const transliterations: Record<
-        string,
-        {
-          text: string;
-          syllabus?: Array<{
-            time: number;
-            endTime: number;
-            duration: number;
-            text: string;
-          }>;
-          bgText?: string;
-          bgSyllabus?: Array<{
-            time: number;
-            endTime: number;
-            duration: number;
-            text: string;
-          }>;
-        }
-      > = {};
+      const translations: Record<string, string> = {};
+      const transliterations: Record<string, any> = {};
       const agentMap: Record<string, string> = {};
-      const documentLanguage =
-        doc.documentElement.getAttribute('xml:lang') ||
-        doc.documentElement.getAttribute('lang');
 
       const agents = doc.getElementsByTagName('ttm:agent');
       for (let i = 0; i < agents.length; i += 1) {
@@ -3466,32 +3004,28 @@ export class AmLyrics extends LitElement {
         for (let j = 0; j < texts.length; j += 1) {
           const textNode = texts[j];
           const key = textNode.getAttribute('for');
-          if (key) {
-            let mainTr = '';
-            let bgTr = '';
-            Array.from(textNode.childNodes).forEach(node => {
-              if (
-                node instanceof Element &&
-                AmLyrics.isTTMLBackgroundElement(node)
-              ) {
-                bgTr += node.textContent || '';
-              } else {
-                mainTr += node.textContent || '';
-              }
-            });
-            const cleanMain = mainTr.trim().replace(/\s+/g, ' ');
-            const cleanBg = bgTr.trim().replace(/\s+/g, ' ');
-            if (cleanMain || cleanBg) {
-              translations[key] = {
-                main: cleanMain || undefined,
-                bg: cleanBg || undefined,
-              };
-            }
+          if (key && textNode.textContent) {
+            translations[key] = textNode.textContent;
           }
         }
       }
 
-      const timeToMs = AmLyrics.parseTTMLTime;
+      const timeToMs = (timeStr: string | null): number => {
+        if (!timeStr) return 0;
+        const parts = timeStr.split(':');
+        let seconds = 0;
+        if (parts.length === 2) {
+          seconds = parseInt(parts[0], 10) * 60 + parseFloat(parts[1]);
+        } else if (parts.length === 3) {
+          seconds =
+            parseInt(parts[0], 10) * 3600 +
+            parseInt(parts[1], 10) * 60 +
+            parseFloat(parts[2]);
+        } else {
+          seconds = parseFloat(parts[0]);
+        }
+        return Math.round(seconds * 1000);
+      };
 
       const transliterationNodes = doc.getElementsByTagName('transliteration');
       for (let i = 0; i < transliterationNodes.length; i += 1) {
@@ -3504,46 +3038,15 @@ export class AmLyrics extends LitElement {
             continue;
           }
 
-          const timedSpans = Array.from(
+          const spans = Array.from(
             textNode.getElementsByTagName('span'),
           ).filter(span => span.getAttribute('begin'));
 
-          const mainSyllabus: Array<{
-            time: number;
-            endTime: number;
-            duration: number;
-            text: string;
-          }> = [];
-          const bgSyllabus: Array<{
-            time: number;
-            endTime: number;
-            duration: number;
-            text: string;
-          }> = [];
-          let mainFullText = '';
-          let bgFullText = '';
-
-          if (timedSpans.length > 0) {
-            for (let k = 0; k < timedSpans.length; k += 1) {
-              const span = timedSpans[k];
-              let inBg = false;
-              let cursor: Element | null = span;
-              while (cursor && cursor !== textNode) {
-                if (AmLyrics.isTTMLBackgroundElement(cursor)) {
-                  inBg = true;
-                  break;
-                }
-                cursor = cursor.parentElement;
-              }
-              if (
-                inBg &&
-                AmLyrics.isTTMLBackgroundElement(span) &&
-                span.getElementsByTagName('span').length > 0
-              ) {
-                // eslint-disable-next-line no-continue
-                continue;
-              }
-
+          if (spans.length > 0) {
+            const syllabus: any[] = [];
+            let fullText = '';
+            for (let k = 0; k < spans.length; k += 1) {
+              const span = spans[k];
               const begin = span.getAttribute('begin');
               const end = span.getAttribute('end');
               let spanText = span.textContent || '';
@@ -3561,84 +3064,43 @@ export class AmLyrics extends LitElement {
                 continue;
               }
 
-              const time = timeToMs(begin);
-              const endTime = timeToMs(end, time);
-              const item = {
-                time,
-                endTime: Math.max(time, endTime),
-                duration: Math.max(0, endTime - time),
+              syllabus.push({
+                time: timeToMs(begin),
+                duration: timeToMs(end) - timeToMs(begin),
                 text: spanText,
-              };
-              if (inBg) {
-                bgSyllabus.push(item);
-                bgFullText += spanText;
-              } else {
-                mainSyllabus.push(item);
-                mainFullText += spanText;
-              }
+              });
+              fullText += spanText;
             }
-          }
-
-          let mainFallback = mainFullText.trim().replace(/\s+/g, ' ');
-          let bgFallback = bgFullText.trim().replace(/\s+/g, ' ');
-
-          if (!mainSyllabus.length) {
-            mainFallback = Array.from(textNode.childNodes)
-              .filter(
-                node =>
-                  !(
-                    node instanceof Element &&
-                    AmLyrics.isTTMLBackgroundElement(node)
-                  ),
-              )
-              .map(node => node.textContent || '')
-              .join('')
-              .trim()
-              .replace(/\s+/g, ' ');
-          }
-          if (!bgSyllabus.length) {
-            bgFallback = Array.from(textNode.getElementsByTagName('span'))
-              .filter(span => AmLyrics.isTTMLBackgroundElement(span))
-              .map(span => span.textContent || '')
-              .join('')
-              .trim()
-              .replace(/\s+/g, ' ');
-          }
-
-          if (mainFallback || bgFallback) {
+            transliterations[key] = { text: fullText.trim(), syllabus };
+          } else if (textNode.textContent) {
             transliterations[key] = {
-              text: mainFallback,
-              syllabus: mainSyllabus.length ? mainSyllabus : undefined,
-              bgText: bgFallback || undefined,
-              bgSyllabus: bgSyllabus.length ? bgSyllabus : undefined,
+              text: textNode.textContent.trim().replace(/\s+/g, ' '),
             };
           }
         }
       }
 
-      const lines: Array<{ line: LyricsLine; divRef: Element | null }> = [];
+      const lines: LyricsLine[] = [];
       const pNodes = doc.getElementsByTagName('p');
+
+      const lineSingers: (string | undefined)[] = [];
+      for (let i = 0; i < pNodes.length; i += 1) {
+        lineSingers.push(pNodes[i].getAttribute('ttm:agent') || undefined);
+      }
+      const alignments = AmLyrics.calculateLineAlignments(
+        lineSingers,
+        agentMap,
+      );
 
       for (let i = 0; i < pNodes.length; i += 1) {
         const p = pNodes[i];
-        const key =
-          p.getAttributeNS('http://lrc.red/lyric-ttml-internal', 'key') ||
-          p.getAttribute('itunes:key');
+        const key = p.getAttribute('itunes:key');
         const beginMs = timeToMs(p.getAttribute('begin'));
-        const endMs = timeToMs(p.getAttribute('end'), beginMs);
-        const agentId = p.getAttribute('ttm:agent') || undefined;
-        const lineLanguage =
-          p.getAttribute('xml:lang') ||
-          p.getAttribute('lang') ||
-          documentLanguage;
+        const endMs = timeToMs(p.getAttribute('end'));
 
         let songPart: string | undefined;
         if (p.parentNode && (p.parentNode as Element).tagName === 'div') {
           songPart =
-            (p.parentNode as Element).getAttributeNS(
-              'http://lrc.red/lyric-ttml-internal',
-              'songPart',
-            ) ||
             (p.parentNode as Element).getAttribute('itunes:songPart') ||
             undefined;
         }
@@ -3647,17 +3109,6 @@ export class AmLyrics extends LitElement {
         const bgSyllables: Syllable[] = [];
 
         const spans = p.getElementsByTagName('span');
-        const hasWordLevelSync = Array.from(spans).some(span => {
-          const isBackground =
-            span.getAttribute('ttm:role') === 'x-bg' ||
-            (span.parentNode as Element | null)?.getAttribute?.('ttm:role') ===
-              'x-bg';
-          return (
-            !isBackground &&
-            Boolean(span.getAttribute('begin')) &&
-            Boolean(span.getAttribute('end'))
-          );
-        });
         if (spans.length > 0) {
           for (let j = 0; j < spans.length; j += 1) {
             const span = spans[j];
@@ -3676,17 +3127,10 @@ export class AmLyrics extends LitElement {
                 ) {
                   bgText += ' ';
                 }
-                const bgTimestamp = timeToMs(
-                  bgSpan.getAttribute('begin'),
-                  beginMs,
-                );
                 bgSyllables.push({
                   text: bgText,
-                  timestamp: bgTimestamp,
-                  endtime: Math.max(
-                    bgTimestamp,
-                    timeToMs(bgSpan.getAttribute('end'), endMs),
-                  ),
+                  timestamp: timeToMs(bgSpan.getAttribute('begin')),
+                  endtime: timeToMs(bgSpan.getAttribute('end')),
                   part: !/\s$/.test(bgText),
                 });
               }
@@ -3712,36 +3156,16 @@ export class AmLyrics extends LitElement {
             ) {
               text += ' ';
             }
-            const syllableTimestamp = timeToMs(
-              span.getAttribute('begin'),
-              beginMs,
-            );
             mainSyllables.push({
               text,
-              timestamp: syllableTimestamp,
-              endtime: Math.max(
-                syllableTimestamp,
-                timeToMs(span.getAttribute('end'), endMs),
-              ),
+              timestamp: timeToMs(span.getAttribute('begin')),
+              endtime: timeToMs(span.getAttribute('end')),
               part: !/\s$/.test(text),
             });
           }
-        }
-
-        if (mainSyllables.length === 0) {
-          const primaryLineText = Array.from(p.childNodes)
-            .filter(
-              node =>
-                !(
-                  node instanceof Element &&
-                  node.getAttribute('ttm:role') === 'x-bg'
-                ),
-            )
-            .map(node => node.textContent || '')
-            .join('')
-            .trim();
+        } else {
           mainSyllables.push({
-            text: primaryLineText,
+            text: p.textContent?.trim() || '',
             timestamp: beginMs,
             endtime: endMs,
             part: false,
@@ -3749,125 +3173,92 @@ export class AmLyrics extends LitElement {
           });
         }
 
+        const alignment = alignments[i];
+
         // Distribute line-level transliteration to individual syllables
         // so that per-syllable animated romanisation works (like KPoe lyrics)
         const lineTransliterationItem = key ? transliterations[key] : undefined;
-        if (lineTransliterationItem && spans.length > 0) {
-          if (mainSyllables.length > 0) {
-            AmLyrics.applyTransliterationToSyllables(
-              mainSyllables,
-              lineTransliterationItem.syllabus,
-              lineTransliterationItem.text,
-            );
-          }
-          if (bgSyllables.length > 0) {
-            AmLyrics.applyTransliterationToSyllables(
-              bgSyllables,
-              lineTransliterationItem.bgSyllabus,
-              lineTransliterationItem.bgText,
-            );
-          }
-        }
+        if (
+          lineTransliterationItem &&
+          mainSyllables.length > 1 &&
+          spans.length > 0
+        ) {
+          if (
+            lineTransliterationItem.syllabus &&
+            lineTransliterationItem.syllabus.length === mainSyllables.length
+          ) {
+            mainSyllables.forEach((syl, mapIdx) => {
+              // eslint-disable-next-line no-param-reassign
+              syl.romanizedText = lineTransliterationItem.syllabus[mapIdx].text;
+            });
+          } else {
+            const lineTransliteration = lineTransliterationItem.text;
+            const romanWords = lineTransliteration.split(/\s+/).filter(Boolean);
 
-        const resolvedBeginMs = p.getAttribute('begin')
-          ? beginMs
-          : Math.min(...mainSyllables.map(syllable => syllable.timestamp));
-        const resolvedEndMs = Math.max(
-          endMs,
-          resolvedBeginMs,
-          ...mainSyllables.map(syllable => syllable.endtime),
-          ...bgSyllables.map(syllable => syllable.endtime),
-        );
-
-        const explicitDir = p.getAttribute('dir');
-        const lineRawText = mainSyllables.map(s => s.text).join('');
-        const detectedDir = AmLyrics.getTextDirection(lineRawText);
-        let direction: 'ltr' | 'rtl' | undefined;
-        if (explicitDir === 'rtl' || explicitDir === 'ltr') {
-          direction = explicitDir;
-        } else if (detectedDir) {
-          direction = detectedDir;
-        } else if (AmLyrics.isRightToLeftLanguage(lineLanguage)) {
-          direction = 'rtl';
-        }
-
-        const parentEl = p.parentElement;
-        const divRef =
-          parentEl && parentEl.tagName.toLowerCase() === 'div'
-            ? parentEl
-            : null;
-
-        let backgroundPosition: 'before' | 'after' | undefined;
-        if (bgSyllables.length > 0) {
-          let seenLead = false;
-          let seenBgFirst = false;
-          for (let c = 0; c < p.childNodes.length; c += 1) {
-            const child = p.childNodes[c];
-            if (
-              child instanceof Element &&
-              AmLyrics.isTTMLBackgroundElement(child)
-            ) {
-              if (!seenLead) seenBgFirst = true;
-              break;
+            const syllableGroups: number[][] = [];
+            for (let si = 0; si < mainSyllables.length; si += 1) {
+              if (mainSyllables[si].part && syllableGroups.length > 0) {
+                syllableGroups[syllableGroups.length - 1].push(si);
+              } else {
+                syllableGroups.push([si]);
+              }
             }
-            if ((child.textContent || '').trim().length > 0) {
-              seenLead = true;
+
+            const isCJK =
+              /[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/.test(
+                mainSyllables.map(s => s.text).join(''),
+              );
+
+            if (romanWords.length === syllableGroups.length) {
+              syllableGroups.forEach((group, gi) => {
+                // eslint-disable-next-line no-param-reassign
+                mainSyllables[group[0]].romanizedText = romanWords[gi];
+              });
+            } else if (romanWords.length === mainSyllables.length) {
+              mainSyllables.forEach((syl, mapIdx) => {
+                // eslint-disable-next-line no-param-reassign
+                syl.romanizedText = romanWords[mapIdx];
+              });
+            } else if (isCJK) {
+              let romanIdx = 0;
+              for (const group of syllableGroups) {
+                const syl = mainSyllables[group[0]];
+                const sylText = group
+                  .map(gIndex => mainSyllables[gIndex].text)
+                  .join('');
+                const validChars =
+                  sylText.match(
+                    /[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7afA-Za-z0-9]/g,
+                  ) || [];
+                const needed = validChars.length;
+                if (needed > 0 && romanIdx < romanWords.length) {
+                  // eslint-disable-next-line no-param-reassign
+                  syl.romanizedText = romanWords
+                    .slice(romanIdx, romanIdx + needed)
+                    .join(' ');
+                  romanIdx += needed;
+                }
+              }
             }
           }
-          backgroundPosition = seenBgFirst ? 'before' : 'after';
         }
 
-        const trEntry = key ? translations[key] : undefined;
         lines.push({
-          divRef,
-          line: {
-            text: mainSyllables,
-            background: bgSyllables.length > 0,
-            backgroundText: bgSyllables,
-            timestamp: resolvedBeginMs,
-            endtime: resolvedEndMs,
-            isWordSynced: hasWordLevelSync,
-            songPart,
-            translation: trEntry?.main,
-            backgroundTranslation: trEntry?.bg,
-            backgroundPosition,
-            romanizedText: lineTransliterationItem?.text,
-            transliteration: AmLyrics.toTransliterationTokens(
-              lineTransliterationItem?.syllabus,
-            ),
-            backgroundTransliteration: AmLyrics.toTransliterationTokens(
-              lineTransliterationItem?.bgSyllabus,
-            ),
-            oppositeTurn: false,
-            agentId,
-            direction,
-          },
+          text: mainSyllables,
+          background: bgSyllables.length > 0,
+          backgroundText: bgSyllables,
+          timestamp: beginMs,
+          endtime: endMs,
+          isWordSynced: spans.length > 0,
+          alignment,
+          songPart,
+          translation: key ? translations[key] : undefined,
+          romanizedText: lineTransliterationItem?.text,
+          oppositeTurn: alignment === 'end',
         });
       }
 
-      const sortedEntries = lines
-        .map((entry, sourceIndex) => ({ ...entry, sourceIndex }))
-        .sort(
-          (a, b) =>
-            a.line.timestamp - b.line.timestamp ||
-            a.sourceIndex - b.sourceIndex,
-        );
-      const alignments = AmLyrics.calculateLineAlignments(
-        sortedEntries.map(entry => entry.line.agentId),
-        agentMap,
-      );
-      const alignedLines = sortedEntries.map((entry, index) => ({
-        ...entry.line,
-        isParagraphStart:
-          index > 0 &&
-          Boolean(
-            entry.divRef && entry.divRef !== sortedEntries[index - 1].divRef,
-          ),
-        alignment: alignments[index],
-        oppositeTurn: alignments[index] === 'end',
-      }));
-
-      return { lines: alignedLines, songwriters };
+      return { lines, songwriters };
     } catch (e) {
       // eslint-disable-next-line no-console
       console.error('Failed to parse TTML', e);
@@ -3920,6 +3311,9 @@ export class AmLyrics extends LitElement {
 
     for (let i = 0; i < sanitizedEntries.length; i += 1) {
       const entry = sanitizedEntries[i];
+      const start = AmLyrics.toMilliseconds(entry.time);
+      const duration = AmLyrics.toMilliseconds(entry.duration);
+
       const alignment = alignments[i];
       const lineText = typeof entry.text === 'string' ? entry.text : '';
       const lineStart = AmLyrics.toMilliseconds(entry.time);
@@ -3975,82 +3369,26 @@ export class AmLyrics extends LitElement {
       }
 
       const hasWordSync =
-        !isLineType &&
-        syllabus.length > 0 &&
-        (mainSyllables.length > 0 || backgroundSyllables.length > 0);
+        mainSyllables.length > 0 || backgroundSyllables.length > 0;
 
       const { transliteration } = entry;
       let romanizedTextFromPayload: string | undefined;
-      let mainTranslitTokens: TransliterationToken[] | undefined;
-      let bgTranslitTokens: TransliterationToken[] | undefined;
 
       if (transliteration) {
         romanizedTextFromPayload = transliteration.text;
-        if (Array.isArray(transliteration.syllabus)) {
-          const normalizeKPoeTr = (s: any) => {
-            const text = typeof s.text === 'string' ? s.text : '';
-            const start =
-              s.time !== undefined
-                ? AmLyrics.toMilliseconds(s.time, lineStart)
-                : undefined;
-            const explicitTrEnd =
-              s.endTime !== undefined
-                ? AmLyrics.toMilliseconds(s.endTime)
-                : undefined;
-            const dur =
-              s.duration !== undefined
-                ? AmLyrics.toMilliseconds(s.duration)
-                : 0;
-            const endTime =
-              start !== undefined ? explicitTrEnd || start + dur : undefined;
-            const isWordEnd = typeof s.part === 'boolean' ? !s.part : undefined;
-            return { time: start, endTime, text, isWordEnd };
-          };
-          const mainTr = transliteration.syllabus
-            .filter((s: any) => !s.isBackground)
-            .map(normalizeKPoeTr);
-          const bgTr = transliteration.syllabus
-            .filter((s: any) => Boolean(s.isBackground))
-            .map(normalizeKPoeTr);
-          const effectiveMainTr = mainTr.length
-            ? mainTr
-            : transliteration.syllabus.map(normalizeKPoeTr);
-          if (mainSyllables.length > 0) {
-            AmLyrics.applyTransliterationToSyllables(
-              mainSyllables,
-              effectiveMainTr,
-              transliteration.text,
-            );
-          }
-          if (backgroundSyllables.length > 0 && bgTr.length > 0) {
-            AmLyrics.applyTransliterationToSyllables(backgroundSyllables, bgTr);
-          }
-          mainTranslitTokens =
-            AmLyrics.toTransliterationTokens(effectiveMainTr);
-          bgTranslitTokens = AmLyrics.toTransliterationTokens(bgTr);
+        // If syllabus data matches, map it to main syllables
+        if (
+          Array.isArray(transliteration.syllabus) &&
+          transliteration.syllabus.length === mainSyllables.length
+        ) {
+          transliteration.syllabus.forEach((s: any, idx: number) => {
+            mainSyllables[idx].romanizedText = s.text;
+          });
         }
       }
 
       // Extract translation from KPoe API if available
       const translationText = entry.translation?.text;
-      const bgTranslationText =
-        entry.translation?.backgroundText ||
-        entry.translation?.bgText ||
-        undefined;
-      let kpoeBgPosition: 'before' | 'after' | undefined;
-      if (backgroundSyllables.length > 0 && Array.isArray(syllabus)) {
-        const firstStyled = syllabus.find(
-          (s: any) => typeof s?.text === 'string' && s.text.trim().length > 0,
-        );
-        if (firstStyled) {
-          kpoeBgPosition = firstStyled.isBackground ? 'before' : 'after';
-        }
-      }
-      const prevLinePart = lines[lines.length - 1]?.songPart;
-      const currentPart = entry.element?.songPart;
-      const isParagraphStart =
-        lines.length > 0 &&
-        Boolean(currentPart && currentPart !== prevLinePart);
 
       const lineResult: LyricsLine = {
         text: mainSyllables,
@@ -4063,17 +3401,12 @@ export class AmLyrics extends LitElement {
               entry.element.includes('right')
             : false),
         timestamp: lineStart,
-        endtime: lineEnd,
+        endtime: start + duration,
         isWordSynced: isLineType ? false : hasWordSync,
         alignment,
-        songPart: currentPart,
-        isParagraphStart,
-        backgroundPosition: kpoeBgPosition,
+        songPart: entry.element?.songPart,
         romanizedText: romanizedTextFromPayload,
-        transliteration: mainTranslitTokens,
-        backgroundTransliteration: bgTranslitTokens,
         translation: translationText,
-        backgroundTranslation: bgTranslationText,
       };
 
       lines.push(lineResult);
@@ -4110,17 +3443,6 @@ export class AmLyrics extends LitElement {
         this._boundHandleUserScroll,
         { passive: true },
       );
-      this.lyricsContainer.addEventListener(
-        'scroll',
-        this._boundHandleContainerScroll,
-        { passive: true },
-      );
-      if (typeof ResizeObserver !== 'undefined') {
-        this.containerResizeObserver = new ResizeObserver(() => {
-          this.invalidateLayoutMetricsCache();
-        });
-        this.containerResizeObserver.observe(this.lyricsContainer);
-      }
     }
   }
 
@@ -4130,94 +3452,49 @@ export class AmLyrics extends LitElement {
    * reset imperative animation classes (highlight, finished, etc.) set by
    * updateSyllablesForLine.
    */
-  private _onTimeChanged(
-    oldTime: number,
-    newTime: number,
-    isSeek = Math.abs(newTime - oldTime) > SEEK_THRESHOLD_MS,
-  ): void {
-    if (this.cachedIsUnsynced) return;
-    let newActiveLines = this.findActiveLineIndices(newTime);
-    if (!isSeek && newTime >= oldTime && this.currentPrimaryActiveLine) {
-      const primaryIndex = AmLyrics.getLineIndexFromElement(
-        this.currentPrimaryActiveLine,
-      );
-      if (primaryIndex !== null) {
-        newActiveLines = newActiveLines.filter(
-          index =>
-            index >= primaryIndex ||
-            this.isWithinFinishTail(index, primaryIndex, newTime),
-        );
-      }
-    }
+  private _onTimeChanged(oldTime: number, newTime: number): void {
+    const timeDiff = Math.abs(newTime - oldTime);
+    const isSeek = timeDiff > SEEK_THRESHOLD_MS;
+
+    const newActiveLines = this.findActiveLineIndices(newTime);
     const oldActiveLines = this.activeLineIndices;
 
     // Reset animation if active lines change or if we skip time.
     const linesChanged = !AmLyrics.arraysEqual(newActiveLines, oldActiveLines);
-    if (this.hidePlayedLines && (linesChanged || isSeek))
-      this.updatePlayedLines(newTime);
-
-    if (newTime < oldTime && (linesChanged || isSeek)) {
-      // A retired word keeps its lift until playback returns before its start.
-      for (const line of this.cachedLineArray) {
-        for (const word of AmLyrics.motionWords.get(line) || []) {
-          if (newTime < word.start) {
-            word.element.classList.remove('word-started');
-            if (!this.rewindingLines.has(line))
-              AmLyrics.clearNormalWordMotion(word.element);
-          }
-        }
-        if (!this.rewindingLines.has(line)) {
-          for (const syllable of AmLyrics.motionSyllables.get(line) || []) {
-            const params = AmLyrics.motionParameters.get(syllable);
-            if (params && newTime < params.start) {
-              params.chars.forEach(char => AmLyrics.clearCharacterMotion(char));
-            }
-          }
-        }
-      }
-    }
 
     if (linesChanged || isSeek) {
       if (this.lyricsContainer) {
-        // Drop highlighting at the phrase end. Backing layout is managed by
-        // predictive scroll so its entrance and exit do not lag behind it.
+        // Remove .active and .bg-expanded immediately when a line drops.
+        // All visual fading is handled by CSS transitions — no JS delays,
+        // so overlapping lyrics never get stuck with multiple .active lines.
         for (const lineIndex of oldActiveLines) {
           if (!newActiveLines.includes(lineIndex)) {
             const lineElement = this._getLineElement(lineIndex);
             if (lineElement) {
-              AmLyrics.unfinishSyllables(lineElement);
+              if (isSeek || this.isUserScrolling) {
+                AmLyrics.unfinishSyllables(lineElement);
+              } else {
+                AmLyrics.finishSyllablesUpToTime(lineElement, newTime);
+              }
 
-              lineElement.classList.remove('active', 'scroll-exiting');
-              lineElement.removeAttribute('aria-current');
+              lineElement.classList.remove('active', 'bg-expanded');
 
               if (lineElement.classList.contains('pre-active')) {
                 lineElement.classList.remove('pre-active');
               }
-              lineElement.style.removeProperty('filter');
               const preIdx = this.preActiveLineElements.indexOf(lineElement);
               if (preIdx !== -1) this.preActiveLineElements.splice(preIdx, 1);
             }
           }
         }
 
-        // Add 'active' to newly active lines. Background expansion is driven
-        // separately by the current scroll target.
+        // Add 'active' and 'bg-expanded' to newly active lines
         for (const lineIndex of newActiveLines) {
-          if (!oldActiveLines.includes(lineIndex) || isSeek) {
+          if (!oldActiveLines.includes(lineIndex)) {
             const lineElement = this._getLineElement(lineIndex);
             if (lineElement) {
-              if (
-                !oldActiveLines.includes(lineIndex) &&
-                !lineElement.classList.contains('pre-active')
-              ) {
-                lineElement
-                  .querySelectorAll<HTMLElement>('.native-motion')
-                  .forEach(char => AmLyrics.clearCharacterMotion(char));
-              }
-              lineElement.classList.add('active');
-              lineElement.setAttribute('aria-current', 'true');
-              lineElement.classList.remove('pre-active', 'scroll-exiting');
-              lineElement.style.removeProperty('filter');
+              lineElement.classList.add('active', 'bg-expanded');
+              lineElement.classList.remove('pre-active');
               const preIdx = this.preActiveLineElements.indexOf(lineElement);
               if (preIdx !== -1) this.preActiveLineElements.splice(preIdx, 1);
             }
@@ -4234,7 +3511,6 @@ export class AmLyrics extends LitElement {
               lineElement !== this.currentPrimaryActiveLine)
           ) {
             lineElement.classList.remove('pre-active');
-            lineElement.style.removeProperty('filter');
           }
         }
         this.preActiveLineElements = this.preActiveLineElements.filter(el =>
@@ -4242,215 +3518,251 @@ export class AmLyrics extends LitElement {
         );
       }
 
-      this.activeLineIndices = newActiveLines;
+      this.startAnimationFromTime(newTime);
     }
-
-    const currentGap = this.findInstrumentalGapAt(newTime);
-    const gapElement = currentGap
-      ? this._getGapElement(currentGap.insertBeforeIndex)
-      : null;
-    const seekGap = isSeek || newTime < oldTime;
-    if (gapElement) this.updateInstrumentalGap(gapElement, newTime, seekGap);
-    // updateInstrumentalGap can remove completed rows from this array.
-    for (let i = this.activeGapLineElements.length - 1; i >= 0; i -= 1) {
-      const element = this.activeGapLineElements[i];
-      if (element !== gapElement)
-        this.updateInstrumentalGap(element, newTime, seekGap);
-    }
-
-    const footer = this.footerElement;
-    const lastLyric = this.lyrics?.[this.lyrics.length - 1];
-    const isFooterActive =
-      lastLyric && lastLyric.endtime > 0 && newTime > lastLyric.endtime + 200;
-    if (!isFooterActive) footer?.classList.remove('active');
 
     // Predictive scroll: run on every tick so we scroll *before* the next
     // line starts, matching YouLyPlus behaviour.
-    this._handleActiveLineScroll(isSeek);
-    if (linesChanged || isSeek) {
-      this.clearPastLineHighlights();
-    }
+    this._handleActiveLineScroll(oldActiveLines, isSeek);
+    this.clearPastLineHighlights();
 
     if (this.lyricsContainer) {
-      const tapFrozen =
-        this.isClickSeeking && performance.now() < this.tapFreezeUntil;
       // Update syllables in active lines using cached elements
-      if (!tapFrozen) {
-        const primaryIdx = AmLyrics.getLineIndexFromElement(
-          this.currentPrimaryActiveLine,
-        );
-        for (const lineIndex of this.activeLineIndices) {
-          const lineElement = this._getLineElement(lineIndex);
-          if (
-            lineElement?.classList.contains('active') &&
-            !this.rewindingLines.has(lineElement)
-          ) {
-            if (
-              !isSeek &&
-              primaryIdx !== null &&
-              lineIndex < primaryIdx &&
-              !lineElement.classList.contains('scroll-exiting')
-            ) {
-              const effectiveEnd = this.getEffectiveLineEndTime(lineIndex);
-              if (
-                newTime < effectiveEnd &&
-                effectiveEnd - newTime <= FINISH_LINE_ANIMATION_DURATION_MS
-              ) {
-                lineElement.style.setProperty(
-                  '--scroll-duration',
-                  `${FINISH_LINE_ANIMATION_DURATION_MS}ms`,
-                );
-                lineElement.classList.add('scroll-exiting');
-              }
+      for (const lineIndex of this.activeLineIndices) {
+        const lineElement = this._getLineElement(lineIndex);
+        if (lineElement) {
+          AmLyrics.updateSyllablesForLine(lineElement, newTime);
+        }
+      }
+
+      // Also update syllables in active gap lines (breathing dots)
+      for (const gapLine of this.activeGapLineElements) {
+        AmLyrics.updateSyllablesForLine(gapLine, newTime);
+      }
+
+      // Imperatively manage gap active state
+      if (this.gapElementCache.size > 0) {
+        for (const [, gap] of this.gapElementCache) {
+          const gapStartTime =
+            (gap as any)._cachedStartTime ??
+            parseFloat(gap.getAttribute('data-start-time') || '0');
+          const gapEndTime =
+            (gap as any)._cachedEndTime ??
+            parseFloat(gap.getAttribute('data-end-time') || '0');
+          const shouldBeActive =
+            newTime >= gapStartTime && newTime < gapEndTime;
+          const isActive = gap.classList.contains('active');
+          const isExiting = gap.classList.contains('gap-exiting');
+          const exitLeadMs = GAP_EXIT_LEAD_MS;
+          const shouldStartExiting =
+            isActive && !isExiting && newTime >= gapEndTime - exitLeadMs;
+
+          if (shouldBeActive && (!isActive || isSeek) && !isExiting) {
+            gap.classList.remove('gap-exiting');
+            if (isSeek && isActive) {
+              gap.classList.remove('active');
+              // eslint-disable-next-line no-void
+              void (gap as HTMLElement).offsetWidth; // Force reflow
             }
-            AmLyrics.updateSyllablesForLine(
-              lineElement,
-              newTime,
-              this.shouldReduceMotion,
-              isSeek,
+            const gapDuration = gapEndTime - gapStartTime;
+            const baseLoopDelay = AmLyrics.getGapLoopDelay(gapDuration);
+            const totalDelay = baseLoopDelay + (newTime - gapStartTime);
+            (gap as HTMLElement).style.setProperty(
+              '--gap-loop-delay',
+              `-${totalDelay}ms`,
             );
-            if (isSeek) AmLyrics.seekLineWipes(lineElement, newTime);
+            gap.classList.add('active');
+            if (!this.activeGapLineElements.includes(gap as HTMLElement)) {
+              this.activeGapLineElements.push(gap as HTMLElement);
+            }
+            const dotSyllables = gap.querySelectorAll('.lyrics-syllable');
+            dotSyllables.forEach(dot => {
+              const dotStart = parseFloat(
+                dot.getAttribute('data-start-time') || '0',
+              );
+              const dotEnd = parseFloat(
+                dot.getAttribute('data-end-time') || '0',
+              );
+              if (newTime > dotEnd) {
+                dot.classList.add('finished');
+                if (!dot.classList.contains('highlight')) {
+                  AmLyrics.updateSyllableAnimation(
+                    dot as HTMLElement,
+                    newTime - dotStart,
+                  );
+                }
+              } else if (newTime >= dotStart && newTime <= dotEnd) {
+                AmLyrics.updateSyllableAnimation(
+                  dot as HTMLElement,
+                  newTime - dotStart,
+                );
+              }
+            });
+          } else if (shouldStartExiting) {
+            // Cancel gap-loop first, force reflow, then start gap-ended
+            // so the browser sees a clean animation swap
+            gap.classList.remove('active');
+            // eslint-disable-next-line no-void
+            void (gap as HTMLElement).offsetWidth;
+            gap.classList.add('gap-exiting');
+            const gapIdx = this.activeGapLineElements.indexOf(
+              gap as HTMLElement,
+            );
+            if (gapIdx !== -1) this.activeGapLineElements.splice(gapIdx, 1);
+            setTimeout(() => {
+              gap.classList.remove('gap-exiting');
+            }, GAP_EXIT_LEAD_MS);
+          } else if (!shouldBeActive && (isActive || isExiting)) {
+            gap.classList.remove('active');
+            gap.classList.remove('gap-exiting');
+            const gapIdx = this.activeGapLineElements.indexOf(
+              gap as HTMLElement,
+            );
+            if (gapIdx !== -1) this.activeGapLineElements.splice(gapIdx, 1);
+          } else if (isExiting && newTime < gapEndTime - exitLeadMs) {
+            gap.classList.remove('gap-exiting');
           }
         }
-      }
+      } else if (this.lyricsContainer) {
+        // Fallback: no cache yet, use querySelectorAll
+        const allGaps = this.lyricsContainer.querySelectorAll('.lyrics-gap');
+        allGaps.forEach(gap => {
+          const gapStartTime = parseFloat(
+            gap.getAttribute('data-start-time') || '0',
+          );
+          const gapEndTime = parseFloat(
+            gap.getAttribute('data-end-time') || '0',
+          );
+          const shouldBeActive =
+            newTime >= gapStartTime && newTime < gapEndTime;
+          const isActive = gap.classList.contains('active');
+          const isExiting = gap.classList.contains('gap-exiting');
+          const exitLeadMs = GAP_EXIT_LEAD_MS;
+          const shouldStartExiting =
+            isActive && !isExiting && newTime >= gapEndTime - exitLeadMs;
 
-      if (isSeek) {
-        for (const entry of this.backgroundCarries.values())
-          if (!entry.exiting) AmLyrics.seekLineWipes(entry.clone, newTime);
-      }
-
-      if (footer && isFooterActive && !footer.classList.contains('active')) {
-        footer.classList.add('active');
-        const lastLine = this._getLineElement(this.lyrics!.length - 1);
-        if (lastLine) {
-          lastLine.classList.remove('pre-active');
-          lastLine.style.removeProperty('filter');
-          const preIdx = this.preActiveLineElements.indexOf(lastLine);
-          if (preIdx !== -1) this.preActiveLineElements.splice(preIdx, 1);
-        }
-        if (this.autoScroll && !this.isUserScrolling && !this.isClickSeeking) {
-          this.focusLine(footer);
-        }
-      }
-    }
-  }
-
-  private updatePlayedLines(time: number): void {
-    if (!this.lyrics) return;
-    this.lyrics.forEach((line, index) => {
-      const played =
-        this.hidePlayedLines &&
-        this.getLineHighlightEndTime(index) > line.timestamp &&
-        time >= this.getLineHighlightEndTime(index);
-      this._getLineElement(index)?.classList.toggle('played', played);
-    });
-  }
-
-  protected willUpdate(
-    changedProperties: Map<string | number | symbol, unknown>,
-  ) {
-    if (
-      this.backgroundCarries.size &&
-      [
-        'lyrics',
-        'isLoading',
-        'showRomanization',
-        'showTranslation',
-        'fontFamily',
-      ].some(propertyName => changedProperties.has(propertyName))
-    ) {
-      if (!changedProperties.has('lyrics'))
-        for (const [index, entry] of this.backgroundCarries)
-          if (!entry.exiting) {
-            this.backgroundCarryRestoreTops.set(
-              index,
-              AmLyrics.getBackgroundCarryTop(entry.clone),
+          if (shouldBeActive && (!isActive || isSeek) && !isExiting) {
+            gap.classList.remove('gap-exiting');
+            if (isSeek && isActive) {
+              gap.classList.remove('active');
+              // eslint-disable-next-line no-void
+              void (gap as HTMLElement).offsetWidth; // Force reflow
+            }
+            const gapDuration = gapEndTime - gapStartTime;
+            const baseLoopDelay = AmLyrics.getGapLoopDelay(gapDuration);
+            const totalDelay = baseLoopDelay + (newTime - gapStartTime);
+            (gap as HTMLElement).style.setProperty(
+              '--gap-loop-delay',
+              `-${totalDelay}ms`,
             );
-            const ownerIndex = AmLyrics.getLineIndexFromElement(entry.owner);
-            if (ownerIndex !== null)
-              this.backgroundCarryRestoreOwners.set(index, ownerIndex);
+            gap.classList.add('active');
+            if (!this.activeGapLineElements.includes(gap as HTMLElement)) {
+              this.activeGapLineElements.push(gap as HTMLElement);
+            }
+          } else if (shouldStartExiting) {
+            // Cancel gap-loop first, force reflow, then start gap-ended
+            gap.classList.remove('active');
+            // eslint-disable-next-line no-void
+            void (gap as HTMLElement).offsetWidth;
+            gap.classList.add('gap-exiting');
+            const gapIdx = this.activeGapLineElements.indexOf(
+              gap as HTMLElement,
+            );
+            if (gapIdx !== -1) this.activeGapLineElements.splice(gapIdx, 1);
+            setTimeout(() => {
+              gap.classList.remove('gap-exiting');
+            }, GAP_EXIT_LEAD_MS);
+          } else if (!shouldBeActive && (isActive || isExiting)) {
+            gap.classList.remove('active');
+            gap.classList.remove('gap-exiting');
+            const gapIdx = this.activeGapLineElements.indexOf(
+              gap as HTMLElement,
+            );
+            if (gapIdx !== -1) this.activeGapLineElements.splice(gapIdx, 1);
+          } else if (isExiting && newTime < gapEndTime - exitLeadMs) {
+            gap.classList.remove('gap-exiting');
           }
-      this.restoreCarriesAfterRender = true;
-      this.clearBackgroundCarries();
-    }
-    if (changedProperties.has('lyrics')) {
-      if (!this.updatingAlternates && !this.sourceUpgrade) {
-        this.hasAutoRomanization = false;
-        this.hasAutoTranslation = false;
-        this.currentPrimaryActiveLine = null;
-        this.lastPrimaryActiveLine = null;
-        this.lastActiveIndex = 0;
-      } else if (!this.updatingAlternates) {
-        this.hasAutoRomanization = false;
-        this.hasAutoTranslation = false;
+        });
       }
-      this.cachedAllGaps = undefined;
-      this._updateCachedIsUnsynced();
-      this.cachedLineData = null;
-      this._ensureLineDataCache();
-    } else if (changedProperties.has('showRomanization') && this.lyrics) {
-      this.rebuildPlaybackEvents();
+
+      // Track instrumental gap state
+      const currentGap = this.findInstrumentalGapAt(newTime);
+      if (currentGap) {
+        this.lastInstrumentalIndex = currentGap.insertBeforeIndex;
+        // Un-highlight the previous line immediately when gap dots are playing
+        if (currentGap.insertBeforeIndex > 0) {
+          const prevLine = this._getLineElement(
+            currentGap.insertBeforeIndex - 1,
+          );
+          if (
+            prevLine &&
+            prevLine.classList.contains('persist-highlight') &&
+            !prevLine.classList.contains('active')
+          ) {
+            AmLyrics.unfinishSyllables(prevLine);
+          }
+        }
+      } else if (this.lastInstrumentalIndex !== null) {
+        this.lastInstrumentalIndex = null;
+      }
+
+      // Check footer active state
+      const lastLyric =
+        this.lyrics && this.lyrics.length > 0
+          ? this.lyrics[this.lyrics.length - 1]
+          : null;
+      const footer = this.lyricsContainer.querySelector(
+        '.lyrics-footer',
+      ) as HTMLElement;
+      if (footer && lastLyric && lastLyric.endtime > 0) {
+        const isFooterActive = newTime > lastLyric.endtime + 200; // Snappier 200ms buffer
+        if (isFooterActive && !footer.classList.contains('active')) {
+          footer.classList.add('active');
+          // Clear pre-active from the last lyric so it doesn't stay
+          // unblurred when the footer takes over.
+          const lastLine = this.lyricsContainer.querySelector(
+            '.lyrics-line:last-of-type',
+          ) as HTMLElement;
+          if (lastLine) {
+            lastLine.classList.remove('pre-active');
+            const preIdx = this.preActiveLineElements.indexOf(lastLine);
+            if (preIdx !== -1) this.preActiveLineElements.splice(preIdx, 1);
+          }
+          if (
+            this.autoScroll &&
+            !this.isUserScrolling &&
+            !this.isClickSeeking
+          ) {
+            this.focusLine(footer);
+          }
+        } else if (!isFooterActive && footer.classList.contains('active')) {
+          footer.classList.remove('active');
+        }
+      }
     }
-    if (
-      this.lyrics &&
-      !changedProperties.has('lyrics') &&
-      (changedProperties.has('showRomanization') ||
-        changedProperties.has('showTranslation') ||
-        changedProperties.has('fontFamily'))
-    )
-      this.pendingRenderLayout = this.captureLyricLayout(
-        changedProperties.has('showRomanization'),
-      );
   }
 
   updated(changedProperties: Map<string | number | symbol, unknown>) {
-    const lyricsDomBecameRenderable =
-      changedProperties.has('lyrics') ||
-      (changedProperties.has('isLoading') &&
-        !this.isLoading &&
-        Boolean(this.lyrics));
-
-    if (lyricsDomBecameRenderable) {
+    if (changedProperties.has('lyrics')) {
       this._invalidateCaches();
-      if (
-        changedProperties.has('lyrics') &&
-        !this.sourceUpgrade &&
-        this.lyricsContainer
-      ) {
-        this.lyricsContainer.scrollTop = 0;
-        this.currentScrollOffset = 0;
-      }
       this._ensureLineDataCache();
+      this._updateCachedIsUnsynced();
       // Recalculate timing data for accurate animations whenever lyrics change
       this._updateCharTimingData();
 
       // Apply 'active' classes imperatively after lyrics first render,
       // since the template no longer binds the 'active' class (to avoid
       // clobbering imperative scroll-animate classes on re-render).
-      if (this.lyricsContainer && this.lyrics && !this.cachedIsUnsynced) {
+      if (this.lyricsContainer && this.lyrics) {
         const activeLines = this.findActiveLineIndices(this.currentTime);
         for (const lineIndex of activeLines) {
           const lineEl = this._getLineElement(lineIndex);
-          if (lineEl) {
-            lineEl.classList.add('active');
-            lineEl.setAttribute('aria-current', 'true');
-          }
+          if (lineEl) lineEl.classList.add('active', 'bg-expanded');
         }
-        const primaryActiveLine = this.getPrimaryActiveLineIndex(activeLines);
-        this.setBackgroundExpandedLine(
-          primaryActiveLine !== null
-            ? this._getLineElement(primaryActiveLine)
-            : null,
-          true,
-          activeLines,
-        );
 
         // Trigger a faux time-change so that updateSyllablesForLine fires
         // to setup inline syllable CSS wipe animations for whatever the current time is
         this._onTimeChanged(0, this.currentTime);
-        if (this.sourceUpgrade) {
-          this.cancelLineScrollAnimation();
-        }
 
         // Ensure position classes are applied on initial render if not playing yet
         if (this.positionedLineElements.length === 0) {
@@ -4466,213 +3778,67 @@ export class AmLyrics extends LitElement {
           entries => {
             entries.forEach(entry => {
               const el = entry.target as HTMLElement;
-              el.dataset.lyricViewport = entry.isIntersecting ? 'near' : 'far';
+              el.classList.toggle('far-line', !entry.isIntersecting);
             });
           },
           {
             root: this.lyricsContainer,
-            rootMargin: '400px 0px',
+            rootMargin: '200px',
             threshold: 0,
           },
         );
-        this.cachedLineArray.forEach(line =>
-          this.visibilityObserver!.observe(line),
-        );
+        const lines = this.lyricsContainer.querySelectorAll('.lyrics-line');
+        lines.forEach(line => this.visibilityObserver!.observe(line));
       }
-      this.sourceUpgrade = false;
-    }
-
-    if (lyricsDomBecameRenderable || changedProperties.has('hidePlayedLines')) {
-      this.updatePlayedLines(this.currentTime);
-    }
-    if (
-      changedProperties.has('showRomanization') ||
-      changedProperties.has('showTranslation') ||
-      changedProperties.has('fontFamily')
-    ) {
-      this.invalidateLayoutMetricsCache();
-    }
-    if (this.pendingRenderLayout && !lyricsDomBecameRenderable) {
-      this._updateCharTimingData();
-      for (const line of this.backgroundExpandedLines) {
-        const wrap = this.getBackgroundWrap(line);
-        if (wrap)
-          line.style.setProperty(
-            '--am-lyrics-background-vocal-height',
-            `${wrap.offsetHeight + 4}px`,
-          );
-      }
-      this.finishLyricLayout(this.pendingRenderLayout);
-      if (!this.shouldReduceMotion) {
-        const translationTargets =
-          changedProperties.has('showTranslation') && this.showTranslation
-            ? this.getVisibleSecondaryTargets(true)
-            : [];
-        const romanTargets =
-          changedProperties.has('showRomanization') && this.showRomanization
-            ? this.getVisibleSecondaryTargets(false)
-            : [];
-        if (translationTargets.length || romanTargets.length) {
-          // Phase 1: Batch all style reads before calling element.animate().
-          const translationOpacities = translationTargets.map(
-            element =>
-              Number.parseFloat(getComputedStyle(element).opacity) || 0.5,
-          );
-          const romanOpacities = romanTargets.map(
-            element =>
-              Number.parseFloat(getComputedStyle(element).opacity) || 1,
-          );
-          const revealFrames = createSecondaryTrackRevealFrames(true);
-          // Phase 2: Launch batched WAAPI reveal animations.
-          for (let i = 0; i < translationTargets.length; i += 1) {
-            const element = translationTargets[i];
-            element.animate(revealFrames, {
-              duration: 450,
-              easing: 'linear',
-              fill: 'backwards',
-            });
-            element.animate(
-              [{ opacity: 0 }, { opacity: translationOpacities[i] }],
-              {
-                duration: 400,
-                easing: 'cubic-bezier(0.33, 0, 0.67, 1)',
-                fill: 'backwards',
-              },
-            );
-          }
-          for (let i = 0; i < romanTargets.length; i += 1) {
-            const element = romanTargets[i];
-            const targetOpacity = romanOpacities[i];
-            element.animate(revealFrames, {
-              duration: 450,
-              easing: 'linear',
-              fill: 'backwards',
-            });
-            element.animate(
-              [
-                { opacity: 0, filter: 'blur(10px)', offset: 0 },
-                {
-                  opacity: targetOpacity * 0.72,
-                  filter: 'blur(0px)',
-                  offset: 230 / 320,
-                },
-                { opacity: targetOpacity, filter: 'blur(0px)', offset: 1 },
-              ],
-              {
-                duration: 320,
-                easing: 'cubic-bezier(0.33, 0, 0.67, 1)',
-                fill: 'backwards',
-              },
-            );
-          }
-        }
-      }
-      for (const index of this.activeLineIndices) {
-        const line = this._getLineElement(index);
-        if (line)
-          AmLyrics.updateSyllablesForLine(
-            line,
-            this.currentTime,
-            this.shouldReduceMotion,
-          );
-      }
-    }
-    this.pendingRenderLayout = undefined;
-    if (this.restoreCarriesAfterRender) {
-      this.restoreCarriesAfterRender = false;
-      this._handleActiveLineScroll(true);
-      this.backgroundCarryRestoreTops.clear();
-      this.backgroundCarryRestoreOwners.clear();
-    }
-    if (
-      changedProperties.has('reducedMotion') ||
-      changedProperties.has('systemReducedMotion') ||
-      changedProperties.has('lineMotion')
-    ) {
-      if (this.shouldReduceMotion) {
-        this.finishLineRewind();
-        for (const line of this.cachedLineArray) {
-          for (const word of AmLyrics.motionWords.get(line) || [])
-            AmLyrics.clearNormalWordMotion(word.element);
-          line
-            .querySelectorAll<HTMLElement>('.native-motion')
-            .forEach(char => AmLyrics.clearCharacterMotion(char));
-        }
-        for (const [line, animation] of this.backgroundAnimations) {
-          animation.cancel();
-          line.classList.remove('bg-collapsing');
-        }
-        this.backgroundAnimations.clear();
-        for (const { animation } of this.contentSprings.values())
-          animation.cancel();
-        this.contentSprings.clear();
-      }
-      this.cancelLineScrollAnimation();
-      if (this.lyricsContainer) {
-        // Cancel an in-flight native smooth scroll at its current position.
-        this.lyricsContainer.scrollTo({
-          top: this.lyricsContainer.scrollTop,
-          behavior: 'instant',
-        });
-      }
-      this.clearGapAnimations();
-      if (this.lyrics) this._onTimeChanged(this.currentTime, this.currentTime);
-      if (this.paused) this.holdPlaybackAnimations();
     }
 
     // Handle duration reset (-1 stops playback and resets currentTime to 0)
     if (changedProperties.has('duration') && this.duration === -1) {
       this.currentTime = 0;
-      this.finishLineRewind();
-      this.clockAdvancing = false;
-      this.cancelPlaybackTick();
-      this.holdPlaybackAnimations();
       this.activeLineIndices = [];
+      this.activeMainWordIndices.clear();
+      this.activeBackgroundWordIndices.clear();
+      this.mainWordProgress.clear();
+      this.backgroundWordProgress.clear();
+      this.mainWordAnimations.clear();
+      this.backgroundWordAnimations.clear();
       this.preActiveLineElements = [];
-      this.clearPositionedLines();
-      this.clearGapAnimations();
-      this.clearBackgroundExpandedLine();
+      this.positionedLineElements = [];
+      this.activeGapLineElements = [];
       this.setUserScrolling(false);
 
       // Cancel any running animations
+      if (this.animationFrameId) {
+        cancelAnimationFrame(this.animationFrameId);
+        this.animationFrameId = undefined;
+      }
 
       // Clear user scroll timeout
       if (this.userScrollTimeoutId) {
         clearTimeout(this.userScrollTimeoutId);
         this.userScrollTimeoutId = undefined;
       }
-      this.cancelLineScrollAnimation();
-      if (this.lyricsContainer) this.lyricsContainer.scrollTop = 0;
-      return;
-    }
-
-    if (
-      changedProperties.has('paused') ||
-      changedProperties.has('interpolate')
-    ) {
-      this.cancelPlaybackTick();
-      if (this.paused) {
-        this.finishLineRewind();
-        this.holdPlaybackAnimations();
-      } else {
-        if (changedProperties.has('paused') && this.lastHostTime !== undefined)
-          this.clockAdvancing = this.interpolate;
-        if (!this.interpolate) this.clockAdvancing = false;
-        this.playbackAnchor = this._currentTime;
-        this.playbackStamp = performance.now();
-        this.releasePlaybackAnimations();
-        this.schedulePlaybackTick();
+      if (this.scrollUnlockTimeout) {
+        clearTimeout(this.scrollUnlockTimeout);
+        this.scrollUnlockTimeout = undefined;
       }
+      if (this.scrollAnimationTimeout) {
+        clearTimeout(this.scrollAnimationTimeout);
+        this.scrollAnimationTimeout = undefined;
+      }
+
+      // Scroll to top
+      if (this.lyricsContainer) {
+        this.lyricsContainer.scrollTop = 0;
+      }
+
+      return; // Exit early, don't process other changes
     }
-    if (lyricsDomBecameRenderable) this.schedulePlaybackTick();
-    if (this.paused || document.hidden) this.holdPlaybackAnimations();
 
     if (
       (changedProperties.has('query') ||
         changedProperties.has('musicId') ||
-        changedProperties.has('spotifyId') ||
         changedProperties.has('isrc') ||
-        changedProperties.has('ttml') ||
         changedProperties.has('songTitle') ||
         changedProperties.has('songArtist') ||
         changedProperties.has('songAlbum') ||
@@ -4697,260 +3863,127 @@ export class AmLyrics extends LitElement {
    * on the gap to the next line, finds the primary line at predictiveTime,
    * and scrolls with a duration matching the lookahead.
    */
-  private _handleActiveLineScroll(forceScroll = false): void {
-    if (
-      !this.lyricsContainer ||
-      !this.lyrics ||
-      this.lyrics.length === 0 ||
-      this.cachedIsUnsynced
-    ) {
-      return;
-    }
-
-    const gap = this.activeGapLineElements.find(element =>
-      element.classList.contains('active'),
-    );
-    if (gap) {
-      if (gap !== this.currentPrimaryActiveLine || forceScroll) {
-        this.clearBackgroundCarries();
-        this.setBackgroundExpandedLine(null, true);
-        this.focusLine(gap, forceScroll);
-      }
-      if (this.pendingLayoutOffsets.size)
-        this.finishLyricLayout(this.captureLyricLayout());
+  private _handleActiveLineScroll(
+    _oldActiveIndices: number[],
+    forceScroll = false,
+  ): void {
+    if (!this.lyricsContainer || !this.lyrics || this.lyrics.length === 0) {
       return;
     }
 
     // If the footer is already active, it set up its own scroll.
     // Don't override it with a scroll back to the last lyric.
-    const footer = this.footerElement;
+    const footer = this.lyricsContainer.querySelector('.lyrics-footer');
     if (footer?.classList.contains('active')) {
-      this.setBackgroundExpandedLine(null);
       return;
     }
 
-    // 1. Compute scroll lookahead matching iOS 27.2.1 SyncedLyricsManager:
-    // Gate 1 = line-change spring.settlingDuration for (nextStart - currentEnd).
-    let scrollLookAheadMs = MAX_END_TIME_OFFSET_MS;
-    let low = 0;
-    let high = this.lyrics.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (this.lyrics[middle].timestamp <= this.currentTime) low = middle + 1;
-      else high = middle;
-    }
-    const currentAudioIndex = low - 1;
-
-    if (currentAudioIndex === -1) {
-      scrollLookAheadMs = this.getScrollLookAheadMs(-1, 0);
-    } else if (currentAudioIndex + 1 < this.lyrics.length) {
-      scrollLookAheadMs = this.getScrollLookAheadMs(
-        currentAudioIndex,
-        currentAudioIndex + 1,
-      );
-    }
-
-    // 2. Find scroll target at predictive time (bounded to at most currentAudioIndex + 1
-    // so an aggressive lookahead cannot skip an unstarted/short next line)
-    const predictiveTime = this.currentTime + scrollLookAheadMs;
-    const maxPredictiveIndex = Math.min(
-      this.lyrics.length - 1,
-      currentAudioIndex + 1,
+    // 1. Compute scroll lookahead based on gap to next line (YouLyPlus style)
+    let scrollLookAheadMs = 350;
+    const currentAudioIndex = this.getLineIndexAtTime(
+      this.currentTime,
+      this.lastActiveIndex,
     );
+    if (
+      currentAudioIndex !== -1 &&
+      currentAudioIndex + 1 < this.lyrics.length
+    ) {
+      const currentLine = this.lyrics[currentAudioIndex];
+      const nextLine = this.lyrics[currentAudioIndex + 1];
+      const gap = nextLine.timestamp - currentLine.endtime;
+      scrollLookAheadMs = Math.min(500, Math.max(350, gap));
+    }
+
+    // 2. Find scroll target at predictive time
+    const predictiveTime = this.currentTime + scrollLookAheadMs;
     const predictiveActiveIndices = this.findActiveLineIndices(predictiveTime);
 
     let targetElement: HTMLElement | null = null;
-    let targetLineIndex: number | null = null;
 
     if (predictiveActiveIndices.length > 0) {
-      targetLineIndex = this.getPrimaryScrollLineIndex(
+      const targetLineIdx = this.getPrimaryScrollLineIndex(
         predictiveActiveIndices,
         predictiveTime,
-        this.activeLineIndices,
-        maxPredictiveIndex,
       );
-      if (targetLineIndex !== null && targetLineIndex !== -1) {
-        targetElement = this._getLineElement(targetLineIndex);
+      if (targetLineIdx !== null && targetLineIdx !== -1) {
+        targetElement = this._getLineElement(targetLineIdx);
       }
     }
 
     if (!targetElement) {
       // Fallback: closest line before predictiveTime
-      targetLineIndex = this.getLineIndexAtTime(predictiveTime, 0);
-      if (targetLineIndex !== null && targetLineIndex !== -1) {
-        targetLineIndex = Math.min(targetLineIndex, maxPredictiveIndex);
-        targetElement = this._getLineElement(targetLineIndex);
+      const targetLineIdx = this.getLineIndexAtTime(predictiveTime, 0);
+      if (targetLineIdx !== null && targetLineIdx !== -1) {
+        targetElement = this._getLineElement(targetLineIdx);
       }
     }
-    if (!targetElement) {
-      return;
-    }
+    if (!targetElement) return;
 
-    const scrollDuration = scrollLookAheadMs;
-    if (targetElement !== this.currentPrimaryActiveLine || forceScroll) {
-      targetElement.style.setProperty(
-        '--scroll-duration',
-        `${scrollDuration}ms`,
-      );
-    }
-    // Unblur the upcoming target line early as the predictive scroll begins.
-    // Defer updateSyllablesForLine until AFTER focusLine() so pre-wipe DOM
-    // mutations do not force a style+layout flush right before scroll reads.
-    let shouldUpdateTargetSyllables = false;
-    if (
-      targetLineIndex !== null &&
-      this.currentTime < this.lyrics[targetLineIndex].timestamp &&
-      !targetElement.classList.contains('active') &&
-      !targetElement.classList.contains('pre-active')
-    ) {
-      if (targetElement.classList.contains('has-character-motion')) {
-        const lead = this.lyrics[targetLineIndex].timestamp - this.currentTime;
-        targetElement.style.setProperty(
-          '--lyric-focus-duration',
-          `${AmLyrics.clamp(lead / 2, 0, 180)}ms`,
-        );
-      }
+    // Unblur the upcoming target line early (pre-active) so background
+    // vocals start their max-height/opacity transition in sync with scroll.
+    if (!targetElement.classList.contains('active')) {
       targetElement.classList.add('pre-active');
       if (!this.preActiveLineElements.includes(targetElement)) {
         this.preActiveLineElements.push(targetElement);
       }
-      shouldUpdateTargetSyllables = true;
     }
 
-    // Commit backing spacing before measuring the destination. Its displacement
-    // and scrolling share the same spring rather than competing height tweens.
-    const checkBackground =
-      this.hasAnyBackgroundVocals ||
-      this.backgroundCarries.size > 0 ||
-      this.backgroundExpandedLines.size > 0;
-    const carryChanged = checkBackground
-      ? this.syncBackgroundCarries(targetElement, predictiveTime)
-      : false;
-    const activeTarget = targetElement.classList.contains('active')
-      ? targetElement
-      : null;
-    const visibleBackgroundIndices =
-      targetLineIndex !== null
-        ? this.activeLineIndices.filter(
-            index =>
-              index >= targetLineIndex ||
-              this.isWithinFinishTail(index, targetLineIndex, this.currentTime),
-          )
-        : this.activeLineIndices;
-    const layoutChanged = checkBackground
-      ? this.setBackgroundExpandedLine(
-          activeTarget,
-          true,
-          visibleBackgroundIndices,
-          this.currentTime,
-        )
-      : false;
-    this.focusLine(
-      targetElement,
-      forceScroll || layoutChanged || carryChanged,
-      scrollDuration,
-    );
-    if (shouldUpdateTargetSyllables) {
-      AmLyrics.updateSyllablesForLine(
-        targetElement,
-        this.currentTime,
-        this.shouldReduceMotion,
-      );
+    const scrollDuration = scrollLookAheadMs;
+
+    this.focusLine(targetElement, forceScroll, scrollDuration);
+  }
+
+  private _textWidthCanvas: HTMLCanvasElement | undefined;
+
+  private _textWidthCtx: CanvasRenderingContext2D | null | undefined;
+
+  private _getTextWidth(text: string, font: string): number {
+    if (!this._textWidthCanvas) {
+      this._textWidthCanvas = document.createElement('canvas');
+      this._textWidthCtx = this._textWidthCanvas.getContext('2d', {
+        willReadFrequently: true,
+      });
     }
-    if (this.pendingLayoutOffsets.size)
-      this.finishLyricLayout(this.captureLyricLayout());
-    if (this.backgroundCarries.size > 0) this.animateBackgroundCarries();
+    if (this._textWidthCtx) {
+      this._textWidthCtx.font = font;
+      return this._textWidthCtx.measureText(text).width;
+    }
+    return 0;
   }
 
   private _rebuildDomCache() {
-    this.backgroundWraps = new WeakMap();
     if (!this.lyricsContainer) return;
 
     this.lineElementCache.clear();
     this.gapElementCache.clear();
-    this.footerElement =
-      (this.lyricsContainer.querySelector(
-        '.lyrics-footer',
-      ) as HTMLElement | null) ?? undefined;
     this.cachedLineArray = [];
 
     if (!this.lyrics) return;
 
-    this.cachedLineArray = Array.from(
-      this.lyricsContainer.querySelectorAll<HTMLElement>('.lyrics-line'),
-    );
-    for (const line of this.cachedLineArray) {
-      const index = AmLyrics.getLineIndexFromElement(line);
-      if (index !== null) {
-        (line as any)._cachedLineIndex = index;
-        if (this.sourceUpgrade)
-          line.classList.remove('active', 'pre-active', 'scroll-exiting');
-        this.lineElementCache.set(index, line);
-        if (
-          line.querySelector(
-            '.shared-word-wipe, .native-motion, .highlight, .finished, .pre-highlight, .normal-word-motion',
-          )
-        )
-          AmLyrics.resetSyllables(line);
-        (line as any)._cachedSyllableElements = null;
-        AmLyrics.motionWords.delete(line);
-        AmLyrics.motionSyllables.delete(line);
-      } else if (line.classList.contains('lyrics-gap')) {
-        (line as any)._cachedLineIndex = null;
-        (line as any)._cachedStartTime = Number(line.dataset.startTime);
-        (line as any)._cachedEndTime = Number(line.dataset.endTime);
-        this.gapElementCache.set(Number(line.id.slice(4)), line);
-      } else {
-        (line as any)._cachedLineIndex = null;
+    for (let i = 0; i < this.lyrics.length; i += 1) {
+      const lineEl = this.lyricsContainer.querySelector(
+        `#lyrics-line-${i}`,
+      ) as HTMLElement | null;
+      if (lineEl) this.lineElementCache.set(i, lineEl);
+
+      const gapEl = this.lyricsContainer.querySelector(
+        `#gap-${i}`,
+      ) as HTMLElement | null;
+      if (gapEl) {
+        // Cache numeric timing values to avoid parseFloat on every frame
+        (gapEl as any)._cachedStartTime = parseFloat(
+          gapEl.getAttribute('data-start-time') || '0',
+        );
+        (gapEl as any)._cachedEndTime = parseFloat(
+          gapEl.getAttribute('data-end-time') || '0',
+        );
+        this.gapElementCache.set(i, gapEl);
       }
     }
 
-    this.scrollTimestampEl =
-      this.shadowRoot?.querySelector<HTMLElement>('.lyrics-scroll-timestamp') ??
-      undefined;
-    this.scrollTimestampSpan =
-      this.scrollTimestampEl?.querySelector<HTMLElement>('span') ?? undefined;
-    this.syncScrollTimestampDom();
-
-    this.lyricsContainer
-      .querySelectorAll<HTMLElement>(
-        '.main-vocal-container, .background-vocal-container',
-      )
-      .forEach(container => {
-        const target = container as any;
-        target._cachedContainerWords = undefined;
-      });
-    this.cachedAllWords = Array.from(
-      this.lyricsContainer.querySelectorAll<HTMLElement>('.lyrics-word'),
-    );
-    for (let i = 0; i < this.cachedAllWords.length; i += 1) {
-      const wordElement = this.cachedAllWords[i];
-      AmLyrics.clearNormalWordMotion(wordElement);
-      AmLyrics.clearWordWipe(wordElement);
-      AmLyrics.wordWipes.delete(wordElement);
-      const target = wordElement as any;
-      target._cachedVirtualWordElements = undefined;
-      target._cachedVirtualWordCharSpans = undefined;
-      target._cachedWordSyllables = undefined;
-      target._cachedPreWipeDuration = undefined;
-      target._wordPreWipeKey = undefined;
-    }
-    this.lyricsContainer
-      .querySelectorAll<HTMLElement>('.lyrics-syllable')
-      .forEach(syllable => {
-        AmLyrics.motionParameters.delete(syllable);
-        AmLyrics.getCachedCharSpans(syllable).forEach(char =>
-          AmLyrics.clearCharacterMotion(char),
-        );
-        const target = syllable as any;
-        target._cachedStartTime = undefined;
-        target._cachedEndTime = undefined;
-        target._cachedVocalTrack = undefined;
-        target._cachedWordElement = undefined;
-        target._cachedCharSpans = undefined;
-        target._isGap = undefined;
-        target._nextWordSyllable = undefined;
-      });
+    // Rebuild cached line array for scroll/position queries
+    const lineElements = this.lyricsContainer.querySelectorAll('.lyrics-line');
+    this.cachedLineArray = Array.from(lineElements) as HTMLElement[];
   }
 
   private _getLineElement(index: number): HTMLElement | null {
@@ -4975,51 +4008,19 @@ export class AmLyrics extends LitElement {
     return el;
   }
 
-  private clearGapAnimations(): void {
-    this.gapAnimations.forEach((motion, gap) => {
-      motion.animations.forEach(animation => animation.cancel());
-      gap.classList.remove('active', 'gap-collapsing', 'gap-exiting');
-    });
-    this.gapAnimations.clear();
-    this.activeGapLineElements = [];
-  }
-
   private _invalidateCaches() {
-    if (this.timingLyrics !== this.lyrics) {
-      this.timingLyrics = undefined;
-      this.lineHighlightEnds = [];
-      this.prefixMaxHighlightEnd = [];
-      this.activeTimelineIntervals = [];
-    }
-    this.finishLineRewind();
-    for (const line of this.cachedLineArray) {
-      for (const word of AmLyrics.motionWords.get(line) || [])
-        AmLyrics.clearNormalWordMotion(word.element);
-    }
-    this.pendingLayoutOffsets.clear();
-    this.clearGapAnimations();
-    this.cancelLineScrollAnimation();
-    this.lyricsContainer
-      ?.querySelectorAll<HTMLElement>('.native-motion')
-      .forEach(char => AmLyrics.clearCharacterMotion(char));
-    if (this.cachedLineDataLyrics !== this.lyrics) {
-      this.cachedLineData = null;
-      this.cachedLineDataLyrics = undefined;
-    }
+    this.cachedAllGaps = [];
+    this.cachedIsUnsynced = false;
+    this.cachedLineData = null;
     this.lineElementCache.clear();
     this.gapElementCache.clear();
-    this.footerElement = undefined;
     this.cachedLineArray = [];
-    this.cachedAllWords = [];
-    this.persistHighlightLines.clear();
-    this.scrollTimestampEl = undefined;
-    this.scrollTimestampSpan = undefined;
+    this.cachedScrollPaddingTop = null;
     this.preActiveLineElements = [];
-    this.clearPositionedLines();
-    this.clearBackgroundExpandedLine();
+    this.positionedLineElements = [];
+    this.activeGapLineElements = [];
     this.visibilityObserver?.disconnect();
     this.visibilityObserver = undefined;
-    this.invalidateLayoutMetricsCache();
   }
 
   private _updateCachedIsUnsynced() {
@@ -5029,357 +4030,125 @@ export class AmLyrics extends LitElement {
         : false;
   }
 
-  private static graphemeSegmenter =
-    typeof Intl !== 'undefined' && (Intl as any).Segmenter
-      ? new (Intl as any).Segmenter(undefined, { granularity: 'grapheme' })
-      : null;
-
-  private static readonly indicViramaTail =
-    /(?:\u094D|\u09CD|\u0A4D|\u0ACD|\u0B4D|\u0BCD|\u0C4D|\u0CCD|\u0D4D|\u0DCA)\u200D?$/;
-
-  private static readonly indicConsonantStart =
-    /^[\u0915-\u0939\u0958-\u095F\u0995-\u09B9\u09DC-\u09DF\u0A15-\u0A39\u0A59-\u0A5E\u0A95-\u0AB9\u0B15-\u0B39\u0B95-\u0BB9\u0C15-\u0C39\u0C95-\u0CB9\u0D15-\u0D3A\u0D9A-\u0DC6]/;
-
-  private static readonly strongRTLRegex =
-    /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
-
-  private static readonly letterRegex = /\p{L}/u;
-
-  private static segmentGraphemes(text: string): string[] {
-    if (!text) return [];
-    let segments: string[];
-    if (AmLyrics.graphemeSegmenter) {
-      segments = Array.from(
-        AmLyrics.graphemeSegmenter.segment(text),
-        (item: { segment: string }) => item.segment,
-      );
-    } else {
-      segments = [];
-      const codePoints = Array.from(text);
-      for (let i = 0; i < codePoints.length; i += 1) {
-        const ch = codePoints[i];
-        const prev = segments[segments.length - 1];
-        if (
-          prev &&
-          (/^\p{M}$/u.test(ch) ||
-            ch === '\u200C' ||
-            ch === '\u200D' ||
-            (ch >= '\uFE00' && ch <= '\uFE0F') ||
-            prev.endsWith('\u200D'))
-        ) {
-          segments[segments.length - 1] += ch;
-        } else {
-          segments.push(ch);
-        }
-      }
-    }
-    // Keep Indic virama-linked conjuncts (aksharas) intact on runtimes
-    // without Unicode 15.1 Indic_Conjunct_Break support.
-    const merged: string[] = [];
-    for (const segment of segments) {
-      const prev = merged[merged.length - 1];
-      if (
-        prev &&
-        AmLyrics.indicViramaTail.test(prev) &&
-        AmLyrics.indicConsonantStart.test(segment)
-      ) {
-        merged[merged.length - 1] = prev + segment;
-      } else {
-        merged.push(segment);
-      }
-    }
-    return merged;
-  }
-
-  private static getTextDirection(text: string): 'rtl' | 'ltr' | null {
-    for (const ch of text) {
-      if (AmLyrics.strongRTLRegex.test(ch)) return 'rtl';
-      if (AmLyrics.letterRegex.test(ch)) return 'ltr';
-    }
-    return null;
-  }
-
-  private static resolveWordDirections(
-    dirs: Array<'rtl' | 'ltr' | null>,
-    baseIsRTL: boolean,
-  ): boolean[] {
-    const baseDir: 'rtl' | 'ltr' = baseIsRTL ? 'rtl' : 'ltr';
-    return dirs.map((dir, index) => {
-      if (dir) return dir === 'rtl';
-      let prevDir: 'rtl' | 'ltr' = baseDir;
-      for (let i = index - 1; i >= 0; i -= 1) {
-        const candidate = dirs[i];
-        if (candidate) {
-          prevDir = candidate;
-          break;
-        }
-      }
-      let nextDir: 'rtl' | 'ltr' = baseDir;
-      for (let i = index + 1; i < dirs.length; i += 1) {
-        const candidate = dirs[i];
-        if (candidate) {
-          nextDir = candidate;
-          break;
-        }
-      }
-      const resolved = prevDir === nextDir ? prevDir : baseDir;
-      return resolved === 'rtl';
-    });
-  }
-
-  private static groupBidiRuns(
-    groupIsRTL: boolean[],
-  ): Array<{ isRTL: boolean; indices: number[] }> {
-    const runs: Array<{ isRTL: boolean; indices: number[] }> = [];
-    groupIsRTL.forEach((isRTL, index) => {
-      const last = runs[runs.length - 1];
-      if (last && last.isRTL === isRTL) {
-        last.indices.push(index);
-      } else {
-        runs.push({ isRTL, indices: [index] });
-      }
-    });
-    return runs;
-  }
-
-  private static characterMotionMode(
-    text: string,
-    durationMs: number,
-    background = false,
-  ): 'none' | 'rise' | 'emphasis' {
-    // Caracter rise/glow para la mayoría de palabras con cuerpo.
-    // Se excluyen solo conectores de una letra y palabras que duran
-    // poquísimo, donde el salto de carácter se ve apretado.
-    const count = AmLyrics.segmentGraphemes(text.trim()).length;
-    if (!count) return 'none';
-    if (/[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff]/.test(text)) {
-      return count > 1 ? 'rise' : 'none';
-    }
-    // Umbrales pulidos: permisivo pero sin conectores sueltos.
-    const MIN_CHARS = 2; // 1 letra (a, y, o) = sin efecto
-    const MIN_MS = 350; // menos de 350 ms = demasiado breve
-    if (count < MIN_CHARS || durationMs < MIN_MS) return 'none';
-    return 'emphasis';
-  }
-
-  private static overlapSegmenter = (Intl as any).Segmenter
-    ? new (Intl as any).Segmenter(undefined, { granularity: 'word' })
-    : null;
-
-  private static getOverlapWordEnds(syllables: Syllable[]): number[] {
-    const text = syllables.map(s => s.text).join('');
-    const segments: Array<{
-      index: number;
-      segment: string;
-      isWordLike?: boolean;
-    }> = AmLyrics.overlapSegmenter
-      ? Array.from(AmLyrics.overlapSegmenter.segment(text))
-      : Array.from(
-          text.matchAll(
-            /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]|[^\s\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g,
-          ),
-          match => ({ index: match.index!, segment: match[0] }),
-        );
-    let offset = 0;
-    const spans = syllables.map(syllable => {
-      const start = offset;
-      offset += syllable.text.length;
-      return { syllable, start, end: offset };
-    });
-    return segments
-      .filter(
-        segment =>
-          segment.isWordLike ?? /[^\s.,!?;:…。，！？、]/.test(segment.segment),
-      )
-      .map(segment => {
-        const end = segment.index + segment.segment.length;
-        const span = spans.find(item => end > item.start && end <= item.end)!;
-        return (
-          span.syllable.timestamp +
-          (span.syllable.endtime - span.syllable.timestamp) *
-            ((end - span.start) / Math.max(1, span.end - span.start))
-        );
-      });
-  }
-
   private _ensureLineDataCache() {
-    if (!this.lyrics) return;
-    if (this.cachedLineData && this.cachedLineDataLyrics === this.lyrics)
-      return;
-    this.cachedLineDataLyrics = this.lyrics;
-    this.backgroundTailIndices = [];
-    this.hasAnyBackgroundVocals = false;
-    this.cachedLineData = this.lyrics.map((line, index) => {
-      if (line.backgroundText.length) {
-        this.hasAnyBackgroundVocals = true;
-        if (AmLyrics.getBackgroundTextPlacement(line) === 'after')
-          this.backgroundTailIndices.push(index);
-      }
+    if (this.cachedLineData || !this.lyrics) return;
+
+    this.cachedLineData = this.lyrics.map(line => {
       const wordGroups: Syllable[][] = [];
-      let group: Syllable[] = [];
-      line.text.forEach((syllable, syllableIndex) => {
-        group.push(syllable);
-        const next = line.text[syllableIndex + 1];
-        if (!next || /\s$/.test(syllable.text) || /^\s/.test(next.text)) {
-          wordGroups.push(group);
-          group = [];
+      let currentGroupBuffer: Syllable[] = [];
+
+      line.text.forEach((syllable, idx) => {
+        currentGroupBuffer.push(syllable);
+        const nextSyllable = line.text[idx + 1];
+
+        const endsWithDelimiter =
+          !nextSyllable ||
+          syllable.part === false ||
+          /\s$/.test(syllable.text) ||
+          (nextSyllable &&
+            (syllable as any).isBackground !==
+              (nextSyllable as any).isBackground);
+
+        if (endsWithDelimiter) {
+          wordGroups.push(currentGroupBuffer);
+          currentGroupBuffer = [];
         }
       });
-      const lineSynced = AmLyrics.isLineSyncedLine(line);
-      const words = wordGroups.map(syllables => {
-        const text = syllables
-          .map(syllable => syllable.text)
+
+      if (currentGroupBuffer.length > 0) {
+        wordGroups.push(currentGroupBuffer);
+      }
+
+      const groupGrowable: boolean[] = new Array(wordGroups.length).fill(false);
+      const groupGlowing: boolean[] = new Array(wordGroups.length).fill(false);
+      const groupCharRise: boolean[] = new Array(wordGroups.length).fill(false);
+      const vwFullText: string[] = new Array(wordGroups.length).fill('');
+      const vwFullDuration: number[] = new Array(wordGroups.length).fill(0);
+      const vwCharOffset: number[] = new Array(wordGroups.length).fill(0);
+      const vwStartMs: number[] = new Array(wordGroups.length).fill(0);
+      const vwEndMs: number[] = new Array(wordGroups.length).fill(0);
+
+      let lineIsRTL = false;
+      let vwStart = 0;
+      while (vwStart < wordGroups.length) {
+        let vwEnd = vwStart;
+        while (vwEnd < wordGroups.length - 1) {
+          const grp = wordGroups[vwEnd];
+          const lastText = grp[grp.length - 1].text;
+          if (/\s$/.test(lastText)) break;
+          vwEnd += 1;
+        }
+
+        const combinedText = wordGroups
+          .slice(vwStart, vwEnd + 1)
+          .flatMap(g => g.map(s => s.text))
           .join('')
           .trim();
-        const start = Math.min(
-          ...syllables.map(syllable => syllable.timestamp),
-        );
-        const end = Math.max(...syllables.map(syllable => syllable.endtime));
-        return {
-          start,
-          end,
-          duration: end - start,
-          hasNonSpace: text.length > 0,
-          mode: AmLyrics.characterMotionMode(text, end - start),
-          dir: AmLyrics.getTextDirection(text),
-          hasRTL: AmLyrics.strongRTLRegex.test(text),
-        };
-      });
-      const fullLineText = line.text.map(s => s.text).join('');
-      const detectedLineDir = AmLyrics.getTextDirection(fullLineText);
-      const lineIsRTL = line.direction
-        ? line.direction === 'rtl'
-        : detectedLineDir === 'rtl';
-      const groupIsRTL = AmLyrics.resolveWordDirections(
-        words.map(word => word.dir),
-        lineIsRTL,
-      );
-      const hasRTLWord = words.some(word => word.hasRTL);
-      const hasLTRWord = words.some(
-        (word, wordIndex) => word.hasNonSpace && !groupIsRTL[wordIndex],
-      );
-      const mainEnd = Math.max(
-        line.timestamp,
-        ...line.text.map(s => s.endtime),
-      );
-      const effectiveEnd = Math.min(line.endtime, mainEnd);
-      const nextLine = this.lyrics![index + 1];
-      const lookAheadMs = nextLine
-        ? getLineChangeLookAheadMs(
-            Math.max(0, (nextLine.timestamp - effectiveEnd) / 1000),
-            nextLine.isWordSynced !== false,
-          )
-        : MAX_END_TIME_OFFSET_MS;
+        const combinedStart = wordGroups[vwStart][0].timestamp;
+        const lastGrp = wordGroups[vwEnd];
+        const combinedEnd = lastGrp[lastGrp.length - 1].endtime;
+        const combinedDuration = combinedEnd - combinedStart;
+
+        const isCJK =
+          /[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/.test(
+            combinedText,
+          );
+        const isRTL =
+          /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\u0590-\u05FF]/.test(
+            combinedText,
+          );
+        if (isRTL) lineIsRTL = true;
+        const hasHyphen = combinedText.includes('-');
+
+        const wordLen = combinedText.length;
+        let isGrowableVW =
+          !isCJK && !isRTL && !hasHyphen && wordLen > 0 && wordLen <= 7;
+        if (isGrowableVW) {
+          if (wordLen < 3) {
+            isGrowableVW =
+              combinedDuration >= 1050 && combinedDuration >= wordLen * 525;
+          } else {
+            isGrowableVW =
+              combinedDuration >= 850 && combinedDuration >= wordLen * 190;
+          }
+        }
+
+        const isLineSynced =
+          line.isWordSynced === false || line.text.some(s => s.lineSynced);
+        const isGlowingVW = isGrowableVW && !isLineSynced;
+        const isCharRiseVW =
+          !isGrowableVW && !isLineSynced && !isCJK && !isRTL && wordLen >= 8;
+
+        let charOff = 0;
+        for (let gi = vwStart; gi <= vwEnd; gi += 1) {
+          groupGrowable[gi] = isGrowableVW;
+          groupGlowing[gi] = isGlowingVW;
+          groupCharRise[gi] = isCharRiseVW;
+          vwFullText[gi] = combinedText;
+          vwFullDuration[gi] = combinedDuration;
+          vwCharOffset[gi] = charOff;
+          vwStartMs[gi] = combinedStart;
+          vwEndMs[gi] = combinedEnd;
+          const grpText = wordGroups[gi].map(s => s.text).join('');
+          charOff += grpText.replace(/\s/g, '').length;
+        }
+
+        vwStart = vwEnd + 1;
+      }
+
       return {
         wordGroups,
-        mainEnd,
-        effectiveEnd,
-        lookAheadMs,
-        substantialOverlap: Boolean(
-          nextLine &&
-            mainEnd > nextLine.timestamp &&
-            AmLyrics.getOverlapWordEnds(line.text).filter(
-              end => end > nextLine.timestamp,
-            ).length > 1,
-        ),
-        backgroundEnd: Math.max(
-          line.timestamp,
-          ...line.backgroundText.map(s => s.endtime),
-        ),
-        groupGrowable: words.map(word => word.mode === 'emphasis'),
-        groupGlowing: words.map(word => word.mode === 'emphasis'),
-        groupCharRise: words.map(word => word.mode === 'rise'),
-        groupCharDrag: words.map(() => false),
-        groupIsRTL,
-        vwFullDuration: words.map(word => word.duration),
-        vwCharOffset: words.map(() => 0),
-        vwStartMs: words.map(word => word.start),
-        vwEndMs: words.map(word => word.end),
+        groupGrowable,
+        groupGlowing,
+        groupCharRise,
+        vwFullText,
+        vwFullDuration,
+        vwCharOffset,
+        vwStartMs,
+        vwEndMs,
         lineIsRTL,
-        hasRTLWord,
-        hasLTRWord,
       };
     });
-    this.firstLineLookAheadMs = this.lyrics.length
-      ? getLineChangeLookAheadMs(0, this.lyrics[0]?.isWordSynced !== false)
-      : MAX_END_TIME_OFFSET_MS;
-    this.rebuildPlaybackEvents();
-  }
-
-  private rebuildPlaybackEvents(): void {
-    if (!this.lyrics || !this.cachedLineData) return;
-    const events = new Set<number>();
-    const addGapEvents = (end: number) => {
-      events.add(end - GAP_COLLAPSE_LEAD_MS - GAP_EXIT_LEAD_MS);
-      events.add(end - GAP_COLLAPSE_LEAD_MS);
-      events.add(end + GAP_EXIT_TRAIL_MS);
-    };
-    const lastIndex = this.lyrics.length - 1;
-    const includeRom = this.showRomanization;
-    this.lyrics.forEach((line, index) => {
-      const next = this.lyrics![index + 1];
-      const lead = this.cachedLineData![index];
-      const { effectiveEnd } = lead;
-      const lookAhead = lead.lookAheadMs;
-      if (index === 0) {
-        events.add(line.timestamp - this.firstLineLookAheadMs);
-      }
-      events.add(line.timestamp);
-      events.add(line.endtime);
-      if (index === lastIndex && line.endtime > 0) {
-        events.add(line.endtime + 201);
-      }
-      const holdOffset = this.getLineHoldOffsetMs(index);
-      events.add(effectiveEnd - holdOffset);
-      events.add(effectiveEnd - FINISH_LINE_ANIMATION_DURATION_MS);
-      events.add(lead.mainEnd);
-      if (next) {
-        events.add(next.timestamp - lookAhead);
-        events.add(
-          Math.max(next.timestamp - lookAhead, effectiveEnd - holdOffset),
-        );
-      }
-      // Schedule lookahead wakeups at word boundaries rather than every
-      // mid-word syllable.
-      for (const wordStart of lead.vwStartMs) {
-        events.add(wordStart - WORD_WIPE_LOOKAHEAD_MS);
-      }
-      for (let i = 0; i < line.backgroundText.length; i += 1) {
-        const prev = line.backgroundText[i - 1];
-        const syllable = line.backgroundText[i];
-        if (!prev || /\s$/.test(prev.text) || /^\s/.test(syllable.text)) {
-          events.add(syllable.timestamp - WORD_WIPE_LOOKAHEAD_MS);
-        }
-      }
-      for (const syllable of line.text) {
-        events.add(syllable.timestamp);
-        events.add(syllable.endtime);
-      }
-      for (const syllable of line.backgroundText) {
-        events.add(syllable.timestamp);
-        events.add(syllable.endtime);
-      }
-      if (includeRom && line.transliteration) {
-        for (const token of line.transliteration) {
-          events.add(token.timestamp);
-          events.add(token.endtime);
-        }
-      }
-      if (includeRom && line.backgroundTransliteration) {
-        for (const token of line.backgroundTransliteration) {
-          events.add(token.timestamp);
-          events.add(token.endtime);
-        }
-      }
-    });
-    for (const { gapStart, gapEnd } of this.findAllInstrumentalGaps()) {
-      events.add(gapStart);
-      addGapEvents(gapEnd);
-    }
-    this.playbackEvents = [...events]
-      .filter(Number.isFinite)
-      .sort((a, b) => a - b);
-    this.playbackEventIndex = -1;
   }
 
   private _updateCharTimingData() {
@@ -5387,259 +4156,70 @@ export class AmLyrics extends LitElement {
 
     this._rebuildDomCache();
 
-    const words = this.cachedAllWords;
-    const wordsById = new Map<string, HTMLElement[]>();
-    words.forEach((word, index) => {
-      const id = word.dataset.virtualWordId || `word-${index}`;
-      const group = wordsById.get(id) || [];
-      group.push(word);
-      wordsById.set(id, group);
-    });
-    wordsById.forEach(group => {
-      const chars = group.flatMap(word =>
-        Array.from(word.querySelectorAll<HTMLElement>('.char')),
-      );
-      group.forEach(word => {
-        const target = word as any;
-        target._cachedVirtualWordElements = group;
-        target._cachedVirtualWordCharSpans = chars;
-      });
-      // Word geometry is prepared lazily for active/upcoming lines.
-    });
-    this.applyCharacterKerning();
-  }
+    // Get the computed font from the first syllable to ensure accuracy
+    const referenceSyllable = this.shadowRoot.querySelector('.lyrics-syllable');
+    if (!referenceSyllable) return;
 
-  private applyCharacterKerning(): void {
-    const container = this.lyricsContainer;
-    if (!container) return;
+    const computedStyle = getComputedStyle(referenceSyllable);
+    const { font } = computedStyle; // Full font string
+    const fontSize = parseFloat(computedStyle.fontSize);
 
-    const runs: Array<{
-      word: HTMLElement;
-      isBg: boolean;
-      motions: HTMLElement[];
-      glyphs: string[];
-      text: string;
-    }> = [];
-
-    // Query only syllables that actually contain character motion wrappers
-    // instead of scanning every word in the song.
-    const charSyllables = container.querySelectorAll<HTMLElement>(
-      '.lyrics-syllable.has-chars',
+    const charTimedWords = this.shadowRoot.querySelectorAll(
+      '.lyrics-word.growable, .lyrics-word.char-rise',
     );
-    if (!charSyllables.length) return;
+    if (!charTimedWords) return;
 
-    const wordsByElement = new Map<HTMLElement, HTMLElement[]>();
-    charSyllables.forEach(syllable => {
-      const word = AmLyrics.getWordElementForSyllable(syllable);
-      if (!word) return;
-      let list = wordsByElement.get(word);
-      if (!list) {
-        list = [];
-        wordsByElement.set(word, list);
-      }
-      list.push(syllable);
-    });
+    charTimedWords.forEach((wordSpan: any) => {
+      const syllableWraps = wordSpan.querySelectorAll('.lyrics-syllable-wrap');
 
-    wordsByElement.forEach((syllables, word) => {
-      const isBg = Boolean(word.closest('.background-vocal-container'));
-      let currentMotions: HTMLElement[] = [];
-      const flushRun = () => {
-        if (currentMotions.length >= 2) {
-          const glyphs = currentMotions.map(
-            motion => motion.querySelector('.char')?.textContent || '',
-          );
-          const text = glyphs.join('');
-          if (
-            glyphs.every(g => g.length > 0) &&
-            !AmLyrics.cjkOnlyRegex.test(text)
-          ) {
-            runs.push({
-              word,
-              isBg,
-              motions: currentMotions,
-              glyphs,
-              text,
-            });
-          }
-        }
-        currentMotions = [];
-      };
-      syllables.forEach(syllable => {
-        for (let node = syllable.firstChild; node; node = node.nextSibling) {
-          if (
-            node instanceof HTMLElement &&
-            node.classList.contains('char-motion')
-          ) {
-            currentMotions.push(node);
-          } else if (
-            node.nodeType === Node.TEXT_NODE &&
-            /\s/.test(node.textContent || '')
-          ) {
-            flushRun();
-          }
-        }
-      });
-      flushRun();
-    });
-
-    if (!runs.length) return;
-
-    // Only read container computed style before mounting probe if the cache
-    // already has entries to check against; on cold load, read inside the
-    // single probe layout pass to avoid an extra forced layout.
-    let fontKeyPrefix = '';
-    let uncachedRuns = runs;
-    if (AmLyrics.kerningCache.size > 0) {
-      const containerStyle = getComputedStyle(container);
-      fontKeyPrefix = `${containerStyle.fontFamily}|${containerStyle.fontWeight}|${containerStyle.fontSize}`;
-      uncachedRuns = runs.filter(
-        run =>
-          !AmLyrics.kerningCache.has(
-            `${fontKeyPrefix}|${run.isBg ? 'bg' : 'main'}|${run.text}`,
-          ),
-      );
-    }
-
-    if (uncachedRuns.length > 0) {
-      const probe = document.createElement('div');
-      probe.setAttribute('aria-hidden', 'true');
-      probe.style.cssText =
-        'position:absolute;top:0;left:0;visibility:hidden;pointer-events:none;' +
-        'white-space:nowrap;font-weight:bold;text-rendering:optimizeLegibility;' +
-        'font-kerning:normal;font-variant-ligatures:no-common-ligatures;' +
-        "font-feature-settings:'liga' 0;contain:layout style;";
-
-      type Bucket = {
-        root: HTMLDivElement;
-        glyphSpans: Map<string, HTMLSpanElement>;
-        wordSpans: Map<string, { span: HTMLSpanElement; glyphs: string[] }>;
-      };
-      const buckets: Partial<Record<'main' | 'bg', Bucket>> = {};
-      const getBucket = (isBg: boolean): Bucket => {
-        const key = isBg ? 'bg' : 'main';
-        let bucket = buckets[key];
-        if (!bucket) {
-          const root = document.createElement('div');
-          root.style.fontSize = isBg
-            ? 'calc(var(--lyplus-font-size-base) * var(--am-lyrics-background-vocal-font-size))'
-            : 'var(--lyplus-font-size-base)';
-          probe.append(root);
-          bucket = { root, glyphSpans: new Map(), wordSpans: new Map() };
-          buckets[key] = bucket;
-        }
-        return bucket;
-      };
-
-      uncachedRuns.forEach(run => {
-        const bucket = getBucket(run.isBg);
-        run.glyphs.forEach(glyph => {
-          if (!bucket.glyphSpans.has(glyph)) {
-            const span = document.createElement('span');
-            span.style.display = 'inline-block';
-            span.textContent = glyph;
-            bucket.root.append(span);
-            bucket.glyphSpans.set(glyph, span);
-          }
-        });
-        if (!bucket.wordSpans.has(run.text)) {
-          const span = document.createElement('span');
-          span.style.display = 'inline-block';
-          span.textContent = run.text;
-          bucket.root.append(span);
-          bucket.wordSpans.set(run.text, { span, glyphs: run.glyphs });
-        }
+      // Flatten syllables
+      const syllables: HTMLElement[] = [];
+      syllableWraps.forEach((wrap: HTMLElement) => {
+        const syl = wrap.querySelector('.lyrics-syllable');
+        if (syl) syllables.push(syl as HTMLElement);
       });
 
-      container.append(probe);
+      syllables.forEach(sylSpan => {
+        const charSpans = sylSpan.querySelectorAll('.char');
+        if (charSpans.length === 0) return;
 
-      if (!fontKeyPrefix) {
-        const containerStyle = getComputedStyle(container);
-        fontKeyPrefix = `${containerStyle.fontFamily}|${containerStyle.fontWeight}|${containerStyle.fontSize}`;
-      }
+        // Logic from YouLyPlus renderCharWipes:
+        // Use textContent from spans to ensure we measure what is rendered
+        const chars = Array.from(charSpans).map(span => span.textContent || '');
+        const charWidths = chars.map(c => this._getTextWidth(c, font));
+        const totalSyllableWidth = charWidths.reduce((a, b) => a + b, 0);
 
-      const range = document.createRange();
+        const duration = parseFloat(sylSpan.dataset.duration || '0');
+        const velocityPxPerMs =
+          duration > 0 ? totalSyllableWidth / duration : 0;
 
-      for (const [key, bucket] of Object.entries(buckets) as Array<
-        ['main' | 'bg', Bucket]
-      >) {
-        const fontSize = Number.parseFloat(
-          getComputedStyle(bucket.root).fontSize,
-        );
-        if (!Number.isFinite(fontSize) || fontSize <= 0) {
-          // eslint-disable-next-line no-continue
-          continue;
-        }
-        const glyphWidths = new Map<string, number>();
-        bucket.glyphSpans.forEach((span, glyph) => {
-          glyphWidths.set(glyph, span.getBoundingClientRect().width);
+        // Gradient width in pixels = 0.375 * fontSize
+        // This matches YouLyPlus visual gradient size
+        const gradientWidthPx = 0.375 * fontSize;
+        const gradientDurationMs =
+          velocityPxPerMs > 0 ? gradientWidthPx / velocityPxPerMs : 100;
+
+        let cumulativeCharWidth = 0;
+
+        charSpans.forEach((spanArg: any, i: number) => {
+          const charWidth = charWidths[i];
+          const span = spanArg;
+
+          if (totalSyllableWidth > 0) {
+            const startPercent = cumulativeCharWidth / totalSyllableWidth;
+            const durationPercent = charWidth / totalSyllableWidth;
+
+            span.dataset.wipeStart = startPercent.toFixed(4);
+            span.dataset.wipeDuration = durationPercent.toFixed(4);
+
+            // The critical missing piece:
+            span.dataset.preWipeArrival = (duration * startPercent).toFixed(2);
+            span.dataset.preWipeDuration = gradientDurationMs.toFixed(2);
+          }
+
+          cumulativeCharWidth += charWidth;
         });
-        bucket.wordSpans.forEach(({ span, glyphs }, text) => {
-          const textNode = span.firstChild;
-          if (!textNode) return;
-          const offsets: number[] = new Array(glyphs.length).fill(0);
-          let codeUnitEnd = 0;
-          let prevPrefixWidth = 0;
-          for (let i = 0; i < glyphs.length - 1; i += 1) {
-            codeUnitEnd += glyphs[i].length;
-            range.setStart(textNode, 0);
-            range.setEnd(textNode, codeUnitEnd);
-            const prefixWidth = range.getBoundingClientRect().width;
-            const shapedAdvance = prefixWidth - prevPrefixWidth;
-            const isolatedWidth = glyphWidths.get(glyphs[i]) ?? 0;
-            const deltaPx = shapedAdvance - isolatedWidth;
-            const deltaEm = deltaPx / fontSize;
-            if (
-              isolatedWidth > 0 &&
-              Number.isFinite(deltaEm) &&
-              Math.abs(deltaPx) >= 0.05 &&
-              Math.abs(deltaEm) <= 0.35
-            ) {
-              offsets[i + 1] = deltaEm;
-            }
-            prevPrefixWidth = prefixWidth;
-          }
-          if (AmLyrics.kerningCache.size >= 512) {
-            AmLyrics.kerningCache.delete(
-              AmLyrics.kerningCache.keys().next().value!,
-            );
-          }
-          AmLyrics.kerningCache.set(
-            `${fontKeyPrefix}|${key === 'bg' ? 'bg' : 'main'}|${text}`,
-            offsets,
-          );
-        });
-      }
-
-      range.detach?.();
-      probe.remove();
-    }
-
-    runs.forEach(run => {
-      const offsets = AmLyrics.kerningCache.get(
-        `${fontKeyPrefix}|${run.isBg ? 'bg' : 'main'}|${run.text}`,
-      );
-      if (!offsets) return;
-      let changed = false;
-      run.motions.forEach((motion, index) => {
-        const em = offsets[index] || 0;
-        const motionTarget = motion as any;
-        motionTarget._kernEm = em;
-        const nextValue = em !== 0 ? `${em.toFixed(4)}em` : '';
-        if (motion.style.marginInlineStart !== nextValue) {
-          if (nextValue) {
-            motion.style.setProperty('margin-inline-start', nextValue);
-          } else {
-            motion.style.removeProperty('margin-inline-start');
-          }
-          changed = true;
-        }
       });
-      if (changed) {
-        const existingWipe = AmLyrics.wordWipes.get(run.word);
-        if (existingWipe && !existingWipe.prepared) {
-          AmLyrics.wordWipes.delete(run.word);
-        }
-      }
     });
   }
 
@@ -5647,708 +4227,41 @@ export class AmLyrics extends LitElement {
     return a.length === b.length && a.every((val, i) => val === b[i]);
   }
 
-  private static isOppositeAgent(line: LyricsLine): boolean {
-    return (
-      line.alignment === 'end' ||
-      (line.alignment === undefined && line.oppositeTurn)
-    );
-  }
-
-  private static isLineSyncedLine(line: LyricsLine | undefined): boolean {
-    if (!line) return false;
-    return line.isWordSynced === false || line.text.some(s => s.lineSynced);
-  }
-
-  private getLineHighlightEndTime(index: number): number {
-    this.ensureTimingCache();
-    if (this.lineHighlightEnds[index] !== undefined)
-      return this.lineHighlightEnds[index];
-    const end = this.computeLineHighlightEndTime(index);
-    this.lineHighlightEnds[index] = end;
-    return end;
-  }
-
-  private computeLineHighlightEndTime(index: number): number {
-    if (!this.lyrics) return 0;
-    const line = this.lyrics[index];
-    if (!line) return 0;
-
-    const backgroundEnd = line.backgroundText?.reduce(
-      (latest, syllable) => Math.max(latest, syllable.endtime),
-      line.timestamp,
-    );
-    const rawEnd = Math.max(
-      line.endtime,
-      backgroundEnd ?? line.timestamp,
-      line.timestamp,
-    );
-
-    const nextLine = this.lyrics[index + 1];
-    if (!nextLine || nextLine.timestamp <= line.timestamp) {
-      return rawEnd > line.timestamp ? rawEnd + 200 : rawEnd;
-    }
-
-    this._ensureLineDataCache();
-    const leadEnd = this.cachedLineData?.[index].mainEnd ?? line.endtime;
-    if (backgroundEnd && backgroundEnd > Math.max(leadEnd, nextLine.timestamp))
-      return Math.max(leadEnd, nextLine.timestamp);
-
-    if (rawEnd > line.timestamp) {
-      if (nextLine.timestamp < rawEnd) {
-        return rawEnd;
-      }
-
-      const gapToNext = nextLine.timestamp - rawEnd;
-      if (gapToNext >= INSTRUMENTAL_THRESHOLD_MS) {
-        return rawEnd;
-      }
-    }
-
-    return nextLine.timestamp;
-  }
-
   private static getLineIndexFromElement(
     lineElement: HTMLElement | null,
   ): number | null {
     if (!lineElement) return null;
-    const cached = (lineElement as any)._cachedLineIndex;
-    if (cached !== undefined) return cached as number | null;
     const match = lineElement.id.match(/^lyrics-line-(\d+)$/);
-    const parsed = match ? parseInt(match[1], 10) : null;
-    const target = lineElement as any;
-    target._cachedLineIndex = parsed;
-    return parsed;
+    return match ? parseInt(match[1], 10) : null;
   }
 
-  private static getCssTimeMs(
-    element: HTMLElement,
-    propertyName: string,
-    fallback: number,
-  ): number {
-    const value = getComputedStyle(element)
-      .getPropertyValue(propertyName)
-      .trim();
-    const parsed = Number.parseFloat(value);
-    if (!Number.isFinite(parsed)) return fallback;
-    return value.endsWith('ms') ? parsed : parsed * 1000;
-  }
+  private static getGapLoopDelay(gapDuration: number): number {
+    const desiredPhase = GAP_PULSE_DURATION_MS;
+    const targetTime = gapDuration - GAP_EXIT_LEAD_MS;
+    const normalizedTarget =
+      ((targetTime % GAP_PULSE_CYCLE_MS) + GAP_PULSE_CYCLE_MS) %
+      GAP_PULSE_CYCLE_MS;
 
-  private updateInstrumentalGap(
-    gap: HTMLElement,
-    timeMs: number,
-    isSeek = false,
-  ): void {
-    const gapStartTime =
-      (gap as any)._cachedStartTime ??
-      parseFloat(gap.getAttribute('data-start-time') || '0');
-    const gapEndTime =
-      (gap as any)._cachedEndTime ??
-      parseFloat(gap.getAttribute('data-end-time') || '0');
-    let exitLeadMs = this.gapExitDurationCache.get(gap);
-    if (exitLeadMs === undefined) {
-      exitLeadMs = AmLyrics.getCssTimeMs(
-        gap,
-        '--am-lyrics-instrumental-exit-duration',
-        GAP_EXIT_LEAD_MS,
-      );
-      this.gapExitDurationCache.set(gap, exitLeadMs);
-    }
-    let collapseLeadMs = this.gapCollapseDurationCache.get(gap);
-    if (collapseLeadMs === undefined) {
-      collapseLeadMs = AmLyrics.getCssTimeMs(
-        gap,
-        '--am-lyrics-instrumental-collapse-duration',
-        GAP_COLLAPSE_LEAD_MS,
-      );
-      this.gapCollapseDurationCache.set(gap, collapseLeadMs);
-    }
-    const duration = Math.max(1, gapEndTime - gapStartTime);
-    const elapsed = timeMs - gapStartTime;
-    if (elapsed < 0 || elapsed >= duration + GAP_EXIT_TRAIL_MS) {
-      const before = gap.classList.contains('active')
-        ? this.captureLyricLayout()
-        : null;
-      this.gapAnimations
-        .get(gap)
-        ?.animations.forEach(animation => animation.cancel());
-      this.gapAnimations.delete(gap);
-      gap.classList.remove('active', 'gap-collapsing', 'gap-exiting');
-      const index = this.activeGapLineElements.indexOf(gap);
-      if (index !== -1) this.activeGapLineElements.splice(index, 1);
-      if (before) this.finishLyricLayout(before);
-      return;
-    }
-    const remaining = duration - elapsed;
-    const layoutBefore =
-      gap.classList.contains('active') !== remaining > collapseLeadMs
-        ? this.captureLyricLayout()
-        : null;
-    gap.classList.toggle('active', remaining > collapseLeadMs);
-    gap.classList.toggle('gap-collapsing', remaining <= collapseLeadMs);
-    gap.classList.toggle(
-      'gap-exiting',
-      remaining <= collapseLeadMs + exitLeadMs,
-    );
-    if (!this.activeGapLineElements.includes(gap))
-      this.activeGapLineElements.push(gap);
-    if (layoutBefore) this.finishLyricLayout(layoutBefore, true);
-
-    let motion = this.gapAnimations.get(gap);
-    if (!motion) {
-      const layer = gap.querySelector<HTMLElement>('.main-vocal-container');
-      if (!layer) return;
-      motion = createInstrumentalMotion(
-        layer,
-        Array.from(gap.querySelectorAll<HTMLElement>('.lyrics-syllable')),
-        duration,
-        collapseLeadMs,
-        exitLeadMs,
-        this.shouldReduceMotion,
-      );
-      for (const effect of motion.animations) {
-        const timelineTime = AmLyrics.getAnimationAnchorTime();
-        if (typeof timelineTime === 'number')
-          effect.startTime = timelineTime - elapsed;
-        else effect.currentTime = elapsed;
-      }
-      this.gapAnimations.set(gap, motion);
-    } else if (
-      isSeek ||
-      Math.min(elapsed, motion.end) - Number(motion.animations[0].currentTime) >
-        200 ||
-      (elapsed < motion.exitStart &&
-        Number(motion.animations[0].currentTime) - elapsed > 200)
-    ) {
-      // Forward clock corrections must not replay the entrance or exit pop.
-      // Explicit seeks can move either way, including into a completed gap.
-      motion.animations.forEach(animation => {
-        const timeline = animation;
-        timeline.currentTime = elapsed;
-        if (
-          animation.playState === 'finished' &&
-          elapsed < Number(animation.effect?.getComputedTiming().endTime)
-        )
-          animation.play();
-      });
-    }
-  }
-
-  private pendingLayoutOffsets = new Map<HTMLElement, number>();
-
-  private captureLyricLayout(captureWords = false): LyricLayout {
-    const lines = this.cachedLineArray.length
-      ? this.cachedLineArray
-      : Array.from(
-          this.lyricsContainer?.querySelectorAll<HTMLElement>('.lyrics-line') ||
-            [],
-        );
-    const reference = Math.max(
-      0,
-      lines.indexOf(this.currentPrimaryActiveLine!),
-    );
-    const nearby = lines.slice(Math.max(0, reference - 20), reference + 21);
-    const contents = nearby.flatMap(line =>
-      Array.from(
-        line.querySelectorAll<HTMLElement>(
-          '.lyrics-line-container, .main-vocal-container',
-        ),
-      ),
-    );
-    let words: Map<HTMLElement, { left: number; top: number }> | undefined;
-    if (captureWords && this.lyricsContainer) {
-      const viewTop = this.lyricsContainer.scrollTop - 80;
-      const viewBottom =
-        this.lyricsContainer.scrollTop + this.lyricsContainer.clientHeight + 80;
-      words = new Map();
-      for (const line of nearby) {
-        if (
-          line.dataset.lyricViewport !== 'far' &&
-          line.offsetTop + line.offsetHeight >= viewTop &&
-          line.offsetTop <= viewBottom
-        ) {
-          line.querySelectorAll<HTMLElement>('.lyrics-word').forEach(word => {
-            words!.set(word, { left: word.offsetLeft, top: word.offsetTop });
-          });
-        }
-      }
-    }
-    return {
-      tops: new Map(nearby.map(line => [line, line.offsetTop])),
-      contents: new Map(contents.map(content => [content, content.offsetTop])),
-      words,
-      scrollTop: this.lyricsContainer?.scrollTop || 0,
-    };
-  }
-
-  private finishLyricLayout(before: LyricLayout, deferScroll = false): void {
-    if (!this.lyricsContainer) return;
-    const scrollCorrection = this.lyricsContainer.scrollTop - before.scrollTop;
-    before.tops.forEach((top, line) => {
-      const delta = top - line.offsetTop + scrollCorrection;
-      if (Math.abs(delta) > 0.1)
-        this.pendingLayoutOffsets.set(
-          line,
-          (this.pendingLayoutOffsets.get(line) || 0) + delta,
-        );
-    });
-    const contentChanges = [...before.contents].map(([content, top]) => ({
-      content,
-      delta: top - content.offsetTop,
-    }));
-    const wordChanges: Array<{ word: HTMLElement; dx: number; dy: number }> =
-      [];
-    if (
-      before.words?.size &&
-      !this.shouldReduceMotion &&
-      this.lineMotion !== 'instant'
-    ) {
-      before.words.forEach((prevPos, word) => {
-        if (!word.isConnected) return;
-        const dx = prevPos.left - word.offsetLeft;
-        const dy = prevPos.top - word.offsetTop;
-        if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
-          wordChanges.push({ word, dx, dy });
-        }
-      });
-    }
-    for (const { content, delta } of contentChanges) {
-      // eslint-disable-next-line no-continue
-      if (Math.abs(delta) < 0.1) continue;
-      const previous = this.contentSprings.get(content);
-      const pose = previous
-        ? sampleSpring(
-            previous.position,
-            previous.velocity,
-            Number(previous.animation.currentTime || 0) / 1000,
-            10,
-          )
-        : { position: 0, velocity: 0 };
-      previous?.animation.cancel();
-      this.contentSprings.delete(content);
-      // eslint-disable-next-line no-continue
-      if (this.shouldReduceMotion || this.lineMotion === 'instant') continue;
-      const position = pose.position + delta;
-      const animation = content.animate(
-        createLineSpringFrames(position, pose.velocity, 10, 'translate'),
-        { duration: 1200, easing: 'linear', fill: 'both' },
-      );
-      this.contentSprings.set(content, {
-        animation,
-        position,
-        velocity: pose.velocity,
-      });
-      animation.onfinish = () => {
-        if (this.contentSprings.get(content)?.animation !== animation) return;
-        animation.cancel();
-        this.contentSprings.delete(content);
-      };
-    }
-    for (const { word, dx, dy } of wordChanges) {
-      word.animate(createWordReflowFrames(dx, dy, this.showRomanization), {
-        duration: 450,
-        easing: 'linear',
-        fill: 'none',
-      });
-    }
-    if (deferScroll || !this.pendingLayoutOffsets.size) return;
-    const target = this.currentPrimaryActiveLine;
-    const top =
-      target && this.autoScroll && !this.isUserScrolling
-        ? Math.max(0, target.offsetTop - this.getScrollPaddingTop())
-        : this.lyricsContainer.scrollTop;
-    this.animateScrollYouLy(-top, false, undefined, target);
-  }
-
-  private setBackgroundExpandedLine(
-    lineElement: HTMLElement | null,
-    deferScroll = false,
-    visibleIndices: number[] = [],
-    visibilityTime = this.currentTime,
-  ): boolean {
-    const desired = new Set<HTMLElement>();
-    for (const index of visibleIndices) {
-      const line = this._getLineElement(index);
-      if (
-        line &&
-        this.getBackgroundWrap(line) &&
-        this.lyrics?.[index].backgroundText.some(
-          note => note.endtime > visibilityTime,
-        )
-      )
-        desired.add(line);
-    }
-    if (lineElement && this.getBackgroundWrap(lineElement))
-      desired.add(lineElement);
-    const entering = [...desired].filter(
-      line => !this.backgroundExpandedLines.has(line),
-    );
-    const leaving = [...this.backgroundExpandedLines].filter(
-      line => !desired.has(line),
-    );
-    if (!entering.length && !leaving.length) return false;
-
-    const before = this.captureLyricLayout();
-    // Capture every pose before committing any height, including interrupted fades.
-    const changes = [...leaving, ...entering].map(line => {
-      const wrap = this.getBackgroundWrap(line)!;
-      const style = getComputedStyle(wrap);
-      const pose = { opacity: style.opacity, transform: style.transform };
-      const expanded = desired.has(line);
-      const duration = this.shouldReduceMotion
-        ? 0
-        : AmLyrics.getCssTimeMs(
-            line,
-            expanded
-              ? '--am-lyrics-background-vocal-enter-duration'
-              : '--am-lyrics-background-vocal-exit-duration',
-            expanded ? 650 : BACKGROUND_EXIT_DURATION_MS,
-          );
-      const height = expanded ? wrap.offsetHeight + 4 : 0;
-      return { line, wrap, pose, expanded, duration, height };
-    });
-    for (const { line, expanded, duration, height } of changes) {
-      this.backgroundAnimations.get(line)?.cancel();
-      this.backgroundAnimations.delete(line);
-      if (expanded) {
-        line.style.setProperty(
-          '--am-lyrics-background-vocal-height',
-          `${height}px`,
-        );
-        this.backgroundExpandedLines.add(line);
-      } else {
-        this.backgroundExpandedLines.delete(line);
-      }
-      line.classList.toggle('bg-expanded', expanded);
-      line.classList.toggle('bg-collapsing', !expanded && duration > 0);
-    }
-    const destinations = changes.map(({ wrap }) => {
-      const style = getComputedStyle(wrap);
-      return { opacity: style.opacity, transform: style.transform };
-    });
-    const parsePose = (rawOpacity: string, rawTransform: string) => {
-      const opacity = Number.parseFloat(rawOpacity) || 0;
-      if (!rawTransform || rawTransform === 'none') {
-        return { opacity, y: 0, scale: 1 };
-      }
-      const matrix = new DOMMatrixReadOnly(rawTransform);
-      return {
-        opacity,
-        y: Number.isFinite(matrix.m42) ? matrix.m42 : 0,
-        scale: Number.isFinite(matrix.a) && matrix.a > 0 ? matrix.a : 1,
-      };
-    };
-    changes.forEach(({ line, wrap, pose, expanded, duration }, index) => {
-      if (duration > 0) {
-        const fromPose = parsePose(pose.opacity, pose.transform);
-        const dest = destinations[index];
-        const toPose = parsePose(dest.opacity, dest.transform);
-        const frames = createBackgroundVocalFrames(
-          fromPose.opacity,
-          toPose.opacity,
-          fromPose.y,
-          toPose.y,
-          fromPose.scale,
-          toPose.scale,
-          expanded,
-          duration,
-        );
-        const animation = wrap.animate(frames, {
-          duration,
-          easing: 'linear',
-          fill: 'both',
-        });
-        this.backgroundAnimations.set(line, animation);
-        animation.onfinish = () => {
-          if (this.backgroundAnimations.get(line) !== animation) return;
-          animation.cancel();
-          this.backgroundAnimations.delete(line);
-          line.classList.remove('bg-collapsing');
-        };
-      }
-    });
-    this.finishLyricLayout(before, deferScroll);
-    return true;
-  }
-
-  private clearBackgroundExpandedLine(): void {
-    this.clearBackgroundCarries();
-    for (const animation of this.backgroundAnimations.values())
-      animation.cancel();
-    for (const line of new Set([
-      ...this.backgroundExpandedLines,
-      ...this.backgroundAnimations.keys(),
-    ]))
-      line.classList.remove('bg-expanded', 'bg-collapsing');
-    this.backgroundAnimations.clear();
-    this.backgroundExpandedLines.clear();
-    for (const { animation } of this.contentSprings.values())
-      animation.cancel();
-    this.contentSprings.clear();
-  }
-
-  private backgroundCarries = new Map<
-    number,
-    {
-      original: HTMLElement;
-      clone: HTMLElement;
-      sourceLine: HTMLElement;
-      owner: HTMLElement;
-      display: string;
-      exiting: boolean;
-      animation?: Animation;
-      fromTop?: number;
-      until: number;
-    }
-  >();
-
-  private restoreCarriesAfterRender = false;
-
-  private backgroundCarryRestoreTops = new Map<number, number>();
-
-  private backgroundCarryRestoreOwners = new Map<number, number>();
-
-  private lastCarryTime = 0;
-
-  private static getBackgroundCarryTop(container: HTMLElement): number {
     return (
-      container.querySelector<HTMLElement>('.lyrics-word') || container
-    ).getBoundingClientRect().top;
-  }
-
-  private animateBackgroundCarries(): void {
-    for (const entry of this.backgroundCarries.values()) {
-      // eslint-disable-next-line no-continue
-      if (entry.fromTop === undefined || entry.exiting) continue;
-      const { fromTop } = entry;
-      entry.fromTop = undefined;
-      // eslint-disable-next-line no-continue
-      if (this.shouldReduceMotion || this.lineMotion === 'instant') continue;
-      // Measure after the new line's scroll/layout springs have committed.
-      // The local spring and its parent then share the same displacement curve.
-      const scale =
-        entry.clone.getBoundingClientRect().height /
-        Math.max(1, entry.clone.offsetHeight);
-      const delta =
-        (fromTop - AmLyrics.getBackgroundCarryTop(entry.clone)) /
-        Math.max(0.01, scale);
-      const animation = entry.clone.animate(createLineSpringFrames(delta, 0), {
-        duration: 1200,
-        easing: 'linear',
-        fill: 'both',
-      });
-      entry.animation = animation;
-      animation.onfinish = () => {
-        if (entry.animation !== animation) return;
-        animation.cancel();
-        entry.animation = undefined;
-      };
-    }
-  }
-
-  private static invalidateVocalCache(line: HTMLElement): void {
-    AmLyrics.motionWords.delete(line);
-    AmLyrics.motionSyllables.delete(line);
-    const target = line as any;
-    target._cachedSyllableElements = null;
-  }
-
-  private removeBackgroundCarry(index: number): void {
-    const entry = this.backgroundCarries.get(index);
-    if (!entry) return;
-    entry.animation?.cancel();
-    AmLyrics.resetSyllables(entry.clone);
-    entry.clone.getAnimations({ subtree: true }).forEach(a => a.cancel());
-    entry.clone.remove();
-    entry.original.style.display = entry.display;
-    entry.original.removeAttribute('data-bg-suspended');
-    AmLyrics.invalidateVocalCache(entry.sourceLine);
-    this.backgroundCarries.delete(index);
-  }
-
-  private clearBackgroundCarries(): void {
-    for (const index of this.backgroundCarries.keys())
-      this.removeBackgroundCarry(index);
-  }
-
-  private syncBackgroundCarries(
-    owner: HTMLElement,
-    predictiveTime: number,
-  ): boolean {
-    if (!this.lyrics) return false;
-    const ownerIndex = AmLyrics.getLineIndexFromElement(owner);
-    if (ownerIndex === null) return false;
-    if (this.currentTime < this.lastCarryTime) this.clearBackgroundCarries();
-    this.lastCarryTime = this.currentTime;
-    const desired = new Set<number>();
-    const currentCarry = [...this.backgroundCarries].find(
-      ([, entry]) => !entry.exiting && this.currentTime < entry.until,
+      (((desiredPhase - normalizedTarget) % GAP_PULSE_CYCLE_MS) +
+        GAP_PULSE_CYCLE_MS) %
+      GAP_PULSE_CYCLE_MS
     );
-    const restoredCarry = [...this.backgroundCarryRestoreOwners].find(
-      ([, restoredOwner]) =>
-        this.currentTime < this.lyrics![restoredOwner].endtime,
-    );
-    if (currentCarry) desired.add(currentCarry[0]);
-    else if (restoredCarry) desired.add(restoredCarry[0]);
-    else {
-      const index = ownerIndex - 1;
-      const line = this.lyrics[index];
-      const end = this.cachedLineData?.[index]?.backgroundEnd ?? 0;
-      const leadEnd = this.cachedLineData?.[index]?.mainEnd ?? 0;
-      const incoming = this.lyrics[ownerIndex];
-      if (
-        line &&
-        end > this.currentTime &&
-        end - Math.max(leadEnd, incoming.timestamp) >=
-          BACKGROUND_CARRY_MIN_OVERLAP_MS &&
-        leadEnd <= Math.max(this.currentTime, incoming.timestamp) &&
-        incoming.timestamp <= predictiveTime &&
-        this.currentTime < incoming.endtime &&
-        AmLyrics.isOppositeAgent(line) === AmLyrics.isOppositeAgent(incoming) &&
-        (!line.agentId ||
-          !incoming.agentId ||
-          line.agentId === incoming.agentId) &&
-        AmLyrics.getBackgroundTextPlacement(line) === 'after'
-      )
-        desired.add(index);
+  }
+
+  private clearPreActiveClasses(exceptLineIndex: number | null = null): void {
+    if (!this.lyricsContainer) return;
+
+    const keptLines: HTMLElement[] = [];
+    for (const lineElement of this.preActiveLineElements) {
+      const lineIndex = AmLyrics.getLineIndexFromElement(lineElement);
+      if (lineIndex === exceptLineIndex) {
+        keptLines.push(lineElement);
+      } else {
+        lineElement.classList.remove('pre-active');
+      }
     }
-    let changed = false;
-    let before: LyricLayout | undefined;
-    const capture = () => {
-      before ??= this.captureLyricLayout();
-    };
-    Array.from(this.backgroundCarries).forEach(([index, carry]) => {
-      const entry = carry;
-      if (desired.has(index) && !entry.exiting) return;
-      if (desired.size && !desired.has(index)) {
-        capture();
-        this.removeBackgroundCarry(index);
-        changed = true;
-        return;
-      }
-      if (entry.exiting) {
-        if (desired.has(index)) this.removeBackgroundCarry(index);
-        return;
-      }
-      capture();
-      const wrap = entry.clone.querySelector<HTMLElement>(
-        '.background-vocal-wrap',
-      )!;
-      entry.animation?.cancel();
-      entry.exiting = true;
-      changed = true;
-      if (this.shouldReduceMotion) {
-        this.removeBackgroundCarry(index);
-        return;
-      }
-      // Release its layout space now; the lead's spring absorbs the displacement.
-      const top = entry.clone.offsetTop;
-      const width = entry.clone.offsetWidth;
-      entry.clone.style.cssText += `;position:absolute;top:${top}px;width:${width}px;height:0;`;
-      entry.animation = wrap.animate(
-        [
-          {
-            opacity: getComputedStyle(wrap).opacity,
-            transform: getComputedStyle(wrap).transform,
-          },
-          { opacity: 0, transform: 'translateY(-6px)' },
-        ],
-        {
-          duration: BACKGROUND_EXIT_DURATION_MS,
-          easing: 'ease-out',
-          fill: 'forwards',
-        },
-      );
-      entry.animation.onfinish = () => {
-        if (this.backgroundCarries.get(index) === entry && entry.exiting)
-          this.removeBackgroundCarry(index);
-      };
-    });
-    desired.forEach(index => {
-      let entry = this.backgroundCarries.get(index);
-      if (!entry) {
-        const destinationIndex =
-          this.backgroundCarryRestoreOwners.get(index) ?? ownerIndex;
-        const destination = this._getLineElement(destinationIndex) || owner;
-        const sourceLine = this._getLineElement(index);
-        const original = sourceLine?.querySelector<HTMLElement>(
-          '.background-vocal-container:not([data-bg-carried])',
-        );
-        const main = destination.querySelector<HTMLElement>(
-          '.lyrics-line-container',
-        );
-        if (!sourceLine || !original || !main) return;
-        capture();
-        const oldTop =
-          this.backgroundCarryRestoreTops.get(index) ??
-          AmLyrics.getBackgroundCarryTop(original);
-        const style = getComputedStyle(original);
-        const clone = original.cloneNode(true) as HTMLElement;
-        clone.setAttribute('data-bg-carried', `${index}`);
-        clone.classList.replace('background-after', 'background-before');
-        clone.style.direction = style.direction;
-        clone.style.textAlign = style.textAlign;
-        clone.style.display = 'block';
-        for (const node of clone.querySelectorAll<HTMLElement>(
-          '.lyrics-word, .lyrics-syllable, .char, .char-motion',
-        )) {
-          node.classList.remove(
-            'shared-word-wipe',
-            'masked-word-wipe',
-            'wipe-complete',
-            'word-wipe-rtl',
-            'word-wiping',
-            'native-motion',
-            'highlight',
-            'finished',
-            'pre-highlight',
-            'word-started',
-            'normal-word-motion',
-          );
-          node.removeAttribute('data-glow');
-          node.removeAttribute('data-wipe-text');
-          for (const prop of [
-            'animation',
-            'background-position',
-            '--word-wipe-position',
-            'background-size',
-            'background-color',
-            'transform',
-          ])
-            node.style.removeProperty(prop);
-        }
-        const { display } = original.style;
-        AmLyrics.resetSyllables(original);
-        original.setAttribute('data-bg-suspended', '');
-        original.style.display = 'none';
-        AmLyrics.invalidateVocalCache(sourceLine);
-        main.before(clone);
-        const wrap = clone.querySelector<HTMLElement>(
-          '.background-vocal-wrap',
-        )!;
-        wrap.style.opacity = '1';
-        wrap.style.transform = 'none';
-        clone.style.height = `${wrap.offsetHeight + 4}px`;
-        entry = {
-          original,
-          clone,
-          sourceLine,
-          owner: destination,
-          display,
-          exiting: false,
-          fromTop: oldTop,
-          until: this.lyrics![destinationIndex].endtime,
-        };
-        this.backgroundCarries.set(index, entry);
-        changed = true;
-      }
-      AmLyrics.updateSyllablesForLine(
-        entry.clone,
-        this.currentTime,
-        this.shouldReduceMotion,
-      );
-    });
-    if (before && changed) this.finishLyricLayout(before, true);
-    return changed;
+    this.preActiveLineElements = keptLines;
   }
 
   private getPrimaryActiveLineIndex(activeIndices: number[]): number | null {
@@ -6375,92 +4288,79 @@ export class AmLyrics extends LitElement {
     return candidateIndex;
   }
 
-  private getEffectiveLineEndTime(index: number): number {
-    const cached = this.cachedLineData?.[index];
-    if (cached) return cached.effectiveEnd;
-    const line = this.lyrics?.[index];
-    if (!line) return 0;
-    this._ensureLineDataCache();
-    return this.cachedLineData?.[index]?.effectiveEnd ?? line.endtime;
-  }
-
-  private getScrollLookAheadMs(
-    currentIndex: number,
-    nextIndex: number,
-  ): number {
-    if (currentIndex < 0) {
-      if (!this.cachedLineData) this._ensureLineDataCache();
-      return this.firstLineLookAheadMs;
-    }
-    const cached = this.cachedLineData?.[currentIndex];
-    if (cached && nextIndex === currentIndex + 1) {
-      return cached.lookAheadMs;
-    }
-    const nextLine = this.lyrics?.[nextIndex];
-    if (!nextLine) return MAX_END_TIME_OFFSET_MS;
-    const isWordSynced = nextLine.isWordSynced !== false;
-    const currentEnd = this.getEffectiveLineEndTime(currentIndex);
-    const gapSec = Math.max(0, (nextLine.timestamp - currentEnd) / 1000);
-    return getLineChangeLookAheadMs(gapSec, isWordSynced);
-  }
-
-  private getLineHoldOffsetMs(index: number): number {
-    const line = this.lyrics?.[index];
-    if (!line) return MAX_END_TIME_OFFSET_MS;
-    const effectiveEnd = this.getEffectiveLineEndTime(index);
-    const duration = Math.max(0, effectiveEnd - line.timestamp);
-    return Math.min(MAX_END_TIME_OFFSET_MS, Math.round(duration * 0.45));
-  }
-
-  private isWithinFinishTail(
-    lineIndex: number,
-    primaryIndex: number,
-    time: number,
-  ): boolean {
-    if (lineIndex !== primaryIndex - 1) return false;
-    const line = this.lyrics?.[lineIndex];
-    if (!line) return false;
-    const effectiveEnd = this.getEffectiveLineEndTime(lineIndex);
-    if (time < line.timestamp || time >= effectiveEnd) return false;
-    return (
-      effectiveEnd - time <= this.getLineHoldOffsetMs(lineIndex) ||
-      Boolean(this.cachedLineData?.[lineIndex]?.substantialOverlap)
-    );
-  }
-
   private getPrimaryScrollLineIndex(
-    activeIndices: number[],
+    _activeIndices: number[],
     time: number,
-    currentActiveIndices?: number[],
-    maxIndex?: number,
   ): number | null {
     if (!this.lyrics || this.lyrics.length === 0) return null;
 
-    let latest = activeIndices.length
-      ? activeIndices[activeIndices.length - 1]
-      : this.getLineIndexAtTime(time, this.lastActiveIndex);
-    if (latest === -1) return null;
-    if (maxIndex !== undefined && latest > maxIndex) {
-      latest = maxIndex;
+    // YouLyPlus-style: primary is simply the line at predictive time.
+    const primaryIndex = this.getLineIndexAtTime(time, this.lastActiveIndex);
+    if (primaryIndex === -1) return null;
+
+    // Guard: if new primary is ahead of current but they share the same
+    // end time, keep current to prevent bounce during overlaps.
+    const currentPrimaryIndex = AmLyrics.getLineIndexFromElement(
+      this.currentPrimaryActiveLine,
+    );
+    if (
+      currentPrimaryIndex !== null &&
+      primaryIndex > currentPrimaryIndex &&
+      this.lyrics[currentPrimaryIndex] &&
+      this.lyrics[primaryIndex] &&
+      this.lyrics[currentPrimaryIndex].endtime ===
+        this.lyrics[primaryIndex].endtime
+    ) {
+      const activeCount = this.findActiveLineIndices(time).length;
+      if (activeCount <= 3) {
+        return currentPrimaryIndex;
+      }
     }
-    if (!this.cachedLineData) this._ensureLineDataCache();
-    // Gate 2 (maxEndTimeOffset = 280ms, capped to 45% of short lines): hold
-    // scroll while the active lead has more than holdOffset remaining.
-    const activeNow =
-      currentActiveIndices ?? this.findActiveLineIndices(this.currentTime);
-    for (const index of activeNow) {
-      const data = this.cachedLineData?.[index];
-      const effectiveEnd = this.getEffectiveLineEndTime(index);
-      const holdOffset = this.getLineHoldOffsetMs(index);
-      if (
-        index < latest &&
-        data &&
-        effectiveEnd > this.currentTime + holdOffset &&
-        (data.substantialOverlap || latest - index === 1)
-      )
-        return index;
+
+    return primaryIndex;
+  }
+
+  private getOverlapClusterForActiveIndices(
+    activeIndices: number[],
+    time: number,
+  ): {
+    start: number;
+    end: number;
+    startedEnd: number;
+    startedEndTime: number;
+  } | null {
+    if (!this.lyrics || activeIndices.length === 0) return null;
+
+    let start = activeIndices[0];
+    while (
+      start > 0 &&
+      this.lyrics[start - 1].endtime >= this.lyrics[start].timestamp
+    ) {
+      start -= 1;
     }
-    return latest;
+
+    let end = start;
+    let clusterEndTime = this.lyrics[start].endtime;
+    while (
+      end + 1 < this.lyrics.length &&
+      this.lyrics[end + 1].timestamp <= clusterEndTime
+    ) {
+      end += 1;
+      clusterEndTime = Math.max(clusterEndTime, this.lyrics[end].endtime);
+    }
+
+    let startedEnd = start;
+    let startedEndTime = this.lyrics[start].endtime;
+    for (let i = start; i <= end; i += 1) {
+      if (this.lyrics[i].timestamp <= time) {
+        startedEnd = i;
+        startedEndTime = Math.max(startedEndTime, this.lyrics[i].endtime);
+      } else {
+        break;
+      }
+    }
+
+    return { start, end, startedEnd, startedEndTime };
   }
 
   private focusLine(
@@ -6473,84 +4373,22 @@ export class AmLyrics extends LitElement {
     const primaryChanged = lineElement !== this.currentPrimaryActiveLine;
 
     if (primaryChanged && !preservePrimary) {
+      // .active is now managed solely by findActiveLineIndices (which uses
+      // effectiveEndTimes).  Lines stay active until their extended end,
+      // so we no longer need to remove .active here.
       this.lastPrimaryActiveLine = this.currentPrimaryActiveLine;
-      if (this.lastPrimaryActiveLine) {
-        this.lastPrimaryActiveLine.style.setProperty(
-          '--scroll-duration',
-          `${scrollDuration ?? SCROLL_ANIMATION_DURATION_MS}ms`,
-        );
-        const previousIndex = AmLyrics.getLineIndexFromElement(
-          this.lastPrimaryActiveLine,
-        );
-        const nextIndex = AmLyrics.getLineIndexFromElement(lineElement);
-        const overlaps =
-          previousIndex !== null &&
-          nextIndex !== null &&
-          this.getLineHighlightEndTime(previousIndex) >
-            (this.lyrics?.[nextIndex].timestamp ?? 0);
-        const finishingTail =
-          previousIndex !== null &&
-          nextIndex !== null &&
-          this.isWithinFinishTail(previousIndex, nextIndex, this.currentTime);
-        this.lastPrimaryActiveLine.classList.toggle(
-          'scroll-exiting',
-          !overlaps && !finishingTail,
-        );
-        if (
-          previousIndex !== null &&
-          nextIndex !== null &&
-          previousIndex < nextIndex &&
-          !finishingTail &&
-          this.lastPrimaryActiveLine.classList.contains('active')
-        ) {
-          this.lastPrimaryActiveLine.classList.remove(
-            'active',
-            'pre-active',
-            'scroll-exiting',
-          );
-          this.lastPrimaryActiveLine.removeAttribute('aria-current');
-          AmLyrics.unfinishSyllables(this.lastPrimaryActiveLine);
-        }
-        if (!this.lastPrimaryActiveLine.classList.contains('active')) {
-          this.lastPrimaryActiveLine.classList.remove('pre-active');
-          this.preActiveLineElements = this.preActiveLineElements.filter(
-            element => element !== this.lastPrimaryActiveLine,
-          );
-        }
-      }
       this.currentPrimaryActiveLine = lineElement;
-      this.currentPrimaryActiveLine.classList.remove('scroll-exiting');
       const lineIndex = AmLyrics.getLineIndexFromElement(lineElement);
       if (lineIndex !== null) {
         this.lastActiveIndex = lineIndex;
       }
     }
 
-    // Keep only an immediately preceding line finishing its <=280ms tail;
-    // deactivate any lines further behind or past effectiveEnd immediately.
-    const targetIndex = AmLyrics.getLineIndexFromElement(lineElement);
-    if (!preservePrimary && targetIndex !== null) {
-      const remainingActive: number[] = [];
-      for (const index of this.activeLineIndices) {
-        if (
-          index < targetIndex &&
-          !this.isWithinFinishTail(index, targetIndex, this.currentTime)
-        ) {
-          const previousLine = this._getLineElement(index);
-          if (previousLine) {
-            previousLine.classList.remove(
-              'active',
-              'pre-active',
-              'scroll-exiting',
-            );
-            previousLine.removeAttribute('aria-current');
-            AmLyrics.unfinishSyllables(previousLine);
-          }
-        } else {
-          remainingActive.push(index);
-        }
-      }
-      this.activeLineIndices = remainingActive;
+    // Only update blur/opacity position classes when the primary line
+    // actually changes (or on force scroll). Running this every tick
+    // causes visual churn and upward glitches.
+    if (primaryChanged || forceScroll) {
+      this.updatePositionClasses(lineElement);
     }
 
     if (
@@ -6562,144 +4400,20 @@ export class AmLyrics extends LitElement {
     ) {
       this.scrollToActiveLineYouLy(lineElement, forceScroll, scrollDuration);
     }
-
-    // Update blur/opacity position classes AFTER scroll geometry reads so
-    // mutating data-focus-distance on 8 lines does not force a style flush
-    // right before offsetTop/transform measurement.
-    if (primaryChanged || forceScroll) {
-      this.updatePositionClasses(lineElement);
-    }
-  }
-
-  private syncScrollTimestampDom(): void {
-    const el =
-      this.scrollTimestampEl ??
-      this.shadowRoot?.querySelector<HTMLElement>('.lyrics-scroll-timestamp') ??
-      undefined;
-    if (!el) return;
-    this.scrollTimestampEl = el;
-    const span =
-      this.scrollTimestampSpan ??
-      el.querySelector<HTMLElement>('span') ??
-      undefined;
-    this.scrollTimestampSpan = span;
-
-    const visible =
-      this.isUserScrolling &&
-      Boolean(this.scrollTimestampText) &&
-      !this.cachedIsUnsynced;
-    if (el.hidden === visible) {
-      el.hidden = !visible;
-    }
-    if (visible && span && span.textContent !== this.scrollTimestampText) {
-      span.textContent = this.scrollTimestampText;
-    } else if (!visible && span && span.textContent) {
-      span.textContent = '';
-    }
-    const shouldFocus = visible && this.scrollTimestampFocused;
-    if (el.classList.contains('in-focus') !== shouldFocus) {
-      el.classList.toggle('in-focus', shouldFocus);
-    }
   }
 
   private setUserScrolling(value: boolean) {
     this.isUserScrolling = value;
     if (value) {
       this.lyricsContainer?.classList.add('user-scrolling');
-      this.updateScrollTimestamp();
     } else {
       this.lyricsContainer?.classList.remove('user-scrolling');
-      this.scrollTimestampText = '';
-      this.scrollTimestampFocused = false;
-      this.syncScrollTimestampDom();
     }
-  }
-
-  private handleContainerScroll(): void {
-    if (!this.isUserScrolling || this.cachedIsUnsynced || !this.lyricsContainer)
-      return;
-    if (this.scrollTimestampFrame !== undefined) return;
-    this.scrollTimestampFrame = requestAnimationFrame(() => {
-      this.scrollTimestampFrame = undefined;
-      this.updateScrollTimestamp();
-    });
-  }
-
-  private updateScrollTimestamp(): void {
-    if (
-      !this.isUserScrolling ||
-      !this.lyricsContainer ||
-      this.cachedIsUnsynced
-    ) {
-      this.scrollTimestampText = '';
-      this.scrollTimestampFocused = false;
-      this.syncScrollTimestampDom();
-      return;
-    }
-    const focusY = this.lyricsContainer.scrollTop + this.getScrollPaddingTop();
-    const lines = this.cachedLineArray;
-    let bestLine: HTMLElement | null = null;
-    if (lines.length > 0) {
-      let lo = 0;
-      let hi = lines.length - 1;
-      while (lo < hi) {
-        const mid = Math.floor((lo + hi) / 2);
-        if (lines[mid].offsetTop < focusY) lo = mid + 1;
-        else hi = mid;
-      }
-      let bestDist = Infinity;
-      const start = Math.max(0, lo - 2);
-      const end = Math.min(lines.length - 1, lo + 2);
-      for (let i = start; i <= end; i += 1) {
-        const candidate = lines[i];
-        if (!candidate.classList.contains('lyrics-gap')) {
-          const dist = Math.abs(candidate.offsetTop - focusY);
-          if (dist < bestDist) {
-            bestDist = dist;
-            bestLine = candidate;
-          }
-        }
-      }
-    }
-    if (!bestLine) {
-      this.scrollTimestampText = '';
-      this.scrollTimestampFocused = false;
-      this.syncScrollTimestampDom();
-      return;
-    }
-    const startMs = Number(bestLine.dataset.startTime);
-    if (!Number.isFinite(startMs) || startMs < 0) {
-      this.scrollTimestampText = '';
-      this.scrollTimestampFocused = false;
-      this.syncScrollTimestampDom();
-      return;
-    }
-    const totalSeconds = Math.floor(startMs / 1000);
-    const seconds = String(totalSeconds % 60).padStart(2, '0');
-    if (totalSeconds >= 3600) {
-      const hours = Math.floor(totalSeconds / 3600);
-      const minutes = String(Math.floor((totalSeconds % 3600) / 60)).padStart(
-        2,
-        '0',
-      );
-      this.scrollTimestampText = `${hours}:${minutes}:${seconds}`;
-    } else {
-      const minutes = Math.floor(totalSeconds / 60);
-      this.scrollTimestampText = `${minutes}:${seconds}`;
-    }
-    this.scrollTimestampFocused = Boolean(
-      bestLine === this.currentPrimaryActiveLine ||
-        bestLine.classList.contains('active'),
-    );
-    this.syncScrollTimestampDom();
   }
 
   private handleUserScroll() {
     // Ignore programmatic scrolls and click-seek scrolls
-    if (
-      performance.now() < this.programmaticScrollUntil ||
-      this.isClickSeeking
-    ) {
+    if (this.isProgrammaticScroll || this.isClickSeeking) {
       return;
     }
 
@@ -6713,23 +4427,38 @@ export class AmLyrics extends LitElement {
       clearTimeout(this.userScrollTimeoutId);
     }
 
-    // Let native momentum settle before returning control to auto-scroll.
+    // Set timeout to re-enable auto-scroll after 2 seconds of no scrolling
     this.userScrollTimeoutId = window.setTimeout(() => {
       this.setUserScrolling(false);
       this.userScrollTimeoutId = undefined;
 
-      if (this.autoSnapAfterScroll) {
-        this._handleActiveLineScroll(true);
+      // Optionally scroll back to current active line when re-enabling auto-scroll
+      if (this.activeLineIndices.length > 0) {
+        this._handleActiveLineScroll([], false);
       }
-    }, USER_SCROLL_RESUME_DELAY_MS);
+    }, 2000);
   }
 
   private clearPastLineHighlights() {
-    if (!this.persistHighlightLines.size) return;
-    for (const line of this.persistHighlightLines) {
-      if (!line.classList.contains('active')) {
-        AmLyrics.unfinishSyllables(line);
-        this.persistHighlightLines.delete(line);
+    if (!this.lyricsContainer) return;
+
+    const lineElements = this.cachedLineArray.length
+      ? this.cachedLineArray
+      : (Array.from(
+          this.lyricsContainer.querySelectorAll(
+            '.lyrics-line:not(.lyrics-gap)',
+          ),
+        ) as HTMLElement[]);
+    const containerRect = this.lyricsContainer.getBoundingClientRect();
+    const anchorY = containerRect.top + this.getScrollPaddingTop();
+
+    for (let i = 0; i < lineElements.length; i += 1) {
+      const lineElement = lineElements[i];
+      const isActive = lineElement.classList.contains('active');
+      const lineRect = lineElement.getBoundingClientRect();
+      const hasScrolledPast = lineRect.bottom < anchorY - 2;
+      if (!isActive && hasScrolledPast) {
+        AmLyrics.unfinishSyllables(lineElement);
       }
     }
   }
@@ -6774,111 +4503,248 @@ export class AmLyrics extends LitElement {
 
   private findActiveLineIndices(time: number): number[] {
     if (!this.lyrics || this.lyrics.length === 0) return [];
-    this.ensureTimingCache();
-    const interval = this.activeTimelineIntervals.find(
-      entry => time >= entry.start && time < entry.end,
-    );
-    if (interval) return interval.indices;
     const activeLines: number[] = [];
-    let start = -Infinity;
-    let end = Infinity;
-    let lo = 0;
-    let hi = this.lyrics.length;
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (this.prefixMaxHighlightEnd[mid] <= time) lo = mid + 1;
-      else hi = mid;
-    }
-    if (lo > 0) {
-      start = Math.max(start, this.prefixMaxHighlightEnd[lo - 1]);
-    }
 
-    for (let i = lo; i < this.lyrics.length; i += 1) {
+    for (let i = 0; i < this.lyrics.length; i += 1) {
       const line = this.lyrics[i];
-      const highlightEndTime = this.getLineHighlightEndTime(i);
 
-      if (line.timestamp > time) {
-        end = Math.min(end, line.timestamp);
-        break;
-      }
-      start = Math.max(start, line.timestamp);
-      if (time >= line.timestamp && time < highlightEndTime) {
+      if (line.timestamp > time) break;
+      if (time >= line.timestamp && time < line.endtime) {
         activeLines.push(i);
-        end = Math.min(end, highlightEndTime);
-      } else {
-        start = Math.max(start, highlightEndTime);
       }
     }
-    const cappedLines =
-      activeLines.length > 2 ? activeLines.slice(-2) : activeLines;
-    // Playback and scroll look-ahead alternate between nearby intervals.
-    // Retain both instead of rescanning the song on each clock change.
-    if (this.activeTimelineIntervals.length >= 8)
-      this.activeTimelineIntervals.shift();
-    this.activeTimelineIntervals.push({
-      start,
-      end,
-      indices: cappedLines,
-    });
-    return cappedLines;
+    return activeLines;
   }
 
-  private findInstrumentalGapAt(time: number): InstrumentalGap | null {
-    const gaps = this.findAllInstrumentalGaps();
-    let low = 0;
-    let high = gaps.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (gaps[middle].gapStart <= time) low = middle + 1;
-      else high = middle;
+  private findInstrumentalGapAt(
+    time: number,
+  ): { insertBeforeIndex: number; gapStart: number; gapEnd: number } | null {
+    if (!this.lyrics || this.lyrics.length === 0) return null;
+
+    // Start-of-song gap: from 0 to first line timestamp
+    const first = this.lyrics[0];
+    if (time >= 0 && time < first.timestamp) {
+      const gapStart = 0;
+      const gapEnd = first.timestamp;
+      if (gapEnd - gapStart >= INSTRUMENTAL_THRESHOLD_MS) {
+        return { insertBeforeIndex: 0, gapStart, gapEnd };
+      }
+      return null;
     }
-    const gap = gaps[low - 1];
-    return gap && time < gap.gapEnd ? gap : null;
-  }
 
-  private findAllInstrumentalGaps(): InstrumentalGap[] {
-    if (!this.lyrics || this.cachedIsUnsynced) return [];
-    this.cachedAllGaps ??= findInstrumentalGaps(this.lyrics);
-    return this.cachedAllGaps;
-  }
-
-  private animateLineTouch(line: HTMLElement, pressing: boolean): void {
-    if (this.cachedIsUnsynced || this.ignoreTaps || this.shouldReduceMotion)
-      return;
-    const container = line.querySelector<HTMLElement>('.lyrics-line-container');
-    if (!container) return;
-    const existing = this.touchAnimations.get(container);
-    existing?.cancel();
-    const touchFrames = createTouchSpringFrames(
-      pressing ? 1 : 0.95,
-      pressing ? 0.95 : 1,
-      pressing,
-    );
-    const anim = container.animate(touchFrames, {
-      duration: pressing ? 280 : 360,
-      easing: 'linear',
-      fill: pressing ? 'forwards' : 'none',
-    });
-    this.touchAnimations.set(container, anim);
-    if (!pressing) {
-      anim.onfinish = () => {
-        if (this.touchAnimations.get(container) === anim) {
-          this.touchAnimations.delete(container);
+    // Find consecutive pair (i, i+1) that bounds the current time
+    for (let i = 0; i < this.lyrics.length - 1; i += 1) {
+      const curr = this.lyrics[i];
+      const next = this.lyrics[i + 1];
+      const gapStart = curr.endtime;
+      const gapEnd = next.timestamp;
+      if (time > gapStart && time < gapEnd) {
+        if (gapEnd - gapStart >= INSTRUMENTAL_THRESHOLD_MS) {
+          return { insertBeforeIndex: i + 1, gapStart, gapEnd };
         }
-      };
+        return null;
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Find ALL instrumental gaps in the song, regardless of current time.
+   * Used by the template to always render gap elements in the DOM.
+   */
+  private findAllInstrumentalGaps(): Array<{
+    insertBeforeIndex: number;
+    gapStart: number;
+    gapEnd: number;
+  }> {
+    if (this.cachedAllGaps.length > 0) return this.cachedAllGaps;
+    if (!this.lyrics || this.lyrics.length === 0) return [];
+    const gaps: Array<{
+      insertBeforeIndex: number;
+      gapStart: number;
+      gapEnd: number;
+    }> = [];
+
+    // Start-of-song gap
+    const first = this.lyrics[0];
+    if (first.timestamp >= INSTRUMENTAL_THRESHOLD_MS) {
+      gaps.push({ insertBeforeIndex: 0, gapStart: 0, gapEnd: first.timestamp });
+    }
+
+    // Inter-line gaps
+    for (let i = 0; i < this.lyrics.length - 1; i += 1) {
+      const curr = this.lyrics[i];
+      const next = this.lyrics[i + 1];
+      const gapStart = curr.endtime;
+      const gapEnd = next.timestamp;
+      if (gapEnd - gapStart >= INSTRUMENTAL_THRESHOLD_MS) {
+        gaps.push({ insertBeforeIndex: i + 1, gapStart, gapEnd });
+      }
+    }
+
+    this.cachedAllGaps = gaps;
+    return gaps;
+  }
+
+  private startAnimationFromTime(time: number) {
+    if (this.animationFrameId) {
+      cancelAnimationFrame(this.animationFrameId);
+      this.animationFrameId = undefined;
+    }
+
+    if (!this.lyrics) return;
+
+    const activeLineIndices = this.findActiveLineIndices(time);
+    if (!AmLyrics.arraysEqual(activeLineIndices, this.activeLineIndices)) {
+      this.activeLineIndices = activeLineIndices;
+    }
+
+    // Clear previous state
+    this.activeMainWordIndices.clear();
+    this.activeBackgroundWordIndices.clear();
+    this.mainWordAnimations.clear();
+    this.backgroundWordAnimations.clear();
+    this.mainWordProgress.clear();
+    this.backgroundWordProgress.clear();
+
+    if (activeLineIndices.length === 0) {
+      return;
+    }
+
+    // Set up animations for each active line
+    for (const lineIndex of activeLineIndices) {
+      const line = this.lyrics[lineIndex];
+
+      // Find main word based on the reset time
+      let mainWordIdx = -1;
+      for (let i = 0; i < line.text.length; i += 1) {
+        if (time >= line.text[i].timestamp && time <= line.text[i].endtime) {
+          mainWordIdx = i;
+          break;
+        }
+      }
+      this.activeMainWordIndices.set(lineIndex, mainWordIdx);
+
+      // Find background word based on the reset time
+      let backWordIdx = -1;
+      if (line.backgroundText) {
+        for (let i = 0; i < line.backgroundText.length; i += 1) {
+          if (
+            time >= line.backgroundText[i].timestamp &&
+            time <= line.backgroundText[i].endtime
+          ) {
+            backWordIdx = i;
+            break;
+          }
+        }
+      }
+      this.activeBackgroundWordIndices.set(lineIndex, backWordIdx);
+    }
+
+    // With the state correctly set, configure the animation parameters
+    this.setupAnimations();
+
+    // Start the animation loop
+    if (this.interpolate) {
+      this.animateProgress();
+    }
+  }
+
+  private updateActiveLineAndWords() {
+    if (!this.lyrics) return;
+
+    const activeLineIndices = this.findActiveLineIndices(this.currentTime);
+    if (!AmLyrics.arraysEqual(activeLineIndices, this.activeLineIndices)) {
+      this.activeLineIndices = activeLineIndices;
+    }
+
+    // Clear previous state
+    this.activeMainWordIndices.clear();
+    this.activeBackgroundWordIndices.clear();
+
+    for (const lineIdx of activeLineIndices) {
+      const line = this.lyrics[lineIdx];
+      let mainWordIdx = -1;
+      for (let i = 0; i < line.text.length; i += 1) {
+        if (
+          this.currentTime >= line.text[i].timestamp &&
+          this.currentTime <= line.text[i].endtime
+        ) {
+          mainWordIdx = i;
+          break;
+        }
+      }
+      this.activeMainWordIndices.set(lineIdx, mainWordIdx);
+
+      let backWordIdx = -1;
+      if (line.backgroundText) {
+        for (let i = 0; i < line.backgroundText.length; i += 1) {
+          if (
+            this.currentTime >= line.backgroundText[i].timestamp &&
+            this.currentTime <= line.backgroundText[i].endtime
+          ) {
+            backWordIdx = i;
+            break;
+          }
+        }
+      }
+      this.activeBackgroundWordIndices.set(lineIdx, backWordIdx);
+    }
+  }
+
+  private setupAnimations() {
+    if (this.activeLineIndices.length === 0 || !this.lyrics) {
+      this.mainWordAnimations.clear();
+      this.backgroundWordAnimations.clear();
+      return;
+    }
+
+    for (const lineIndex of this.activeLineIndices) {
+      const line = this.lyrics[lineIndex];
+      const mainWordIndex = this.activeMainWordIndices.get(lineIndex) ?? -1;
+      const backgroundWordIndex =
+        this.activeBackgroundWordIndices.get(lineIndex) ?? -1;
+
+      // Main word animation
+      if (mainWordIndex !== -1) {
+        const word = line.text[mainWordIndex];
+        const wordDuration = word.endtime - word.timestamp;
+        const elapsedInWord = this.currentTime - word.timestamp;
+        this.mainWordAnimations.set(lineIndex, {
+          startTime: performance.now() - elapsedInWord,
+          duration: wordDuration,
+        });
+      } else {
+        this.mainWordAnimations.set(lineIndex, { startTime: 0, duration: 0 });
+      }
+
+      // Background word animation
+      if (backgroundWordIndex !== -1 && line.backgroundText) {
+        const word = line.backgroundText[backgroundWordIndex];
+        const wordDuration = word.endtime - word.timestamp;
+        const elapsedInWord = this.currentTime - word.timestamp;
+        this.backgroundWordAnimations.set(lineIndex, {
+          startTime: performance.now() - elapsedInWord,
+          duration: wordDuration,
+        });
+      } else {
+        this.backgroundWordAnimations.set(lineIndex, {
+          startTime: 0,
+          duration: 0,
+        });
+      }
     }
   }
 
   private handleLineClick(line: LyricsLine) {
-    if (this.cachedIsUnsynced || this.ignoreTaps) return;
-
     // Reset all syllables to prevent highlighting conflicts during seek
     if (this.lyricsContainer) {
       const allLines = this.lyricsContainer.querySelectorAll('.lyrics-line');
       allLines.forEach(lineEl => {
         AmLyrics.resetSyllables(lineEl as HTMLElement);
         // Remove scroll-animate class and properties to stop any scroll animations
-        lineEl.classList.remove('scroll-animate', 'scroll-exiting');
+        lineEl.classList.remove('scroll-animate');
         (lineEl as HTMLElement).style.removeProperty('--scroll-delta');
         (lineEl as HTMLElement).style.removeProperty('--lyrics-line-delay');
       });
@@ -6886,9 +4752,17 @@ export class AmLyrics extends LitElement {
       this.lyricsContainer.classList.remove('wheel-scrolling');
     }
 
-    this.cancelLineScrollAnimation();
+    // Cancel any ongoing scroll animations
+    if (this.scrollAnimationState) {
+      this.scrollAnimationState.isAnimating = false;
+      this.scrollAnimationState.pendingUpdate = null;
+    }
 
     // Clear scroll animation timeouts
+    if (this.scrollAnimationTimeout) {
+      clearTimeout(this.scrollAnimationTimeout);
+      this.scrollAnimationTimeout = undefined;
+    }
 
     // Also clear user scroll timeout to prevent stale scrollToActiveLine
     if (this.userScrollTimeoutId) {
@@ -6901,8 +4775,7 @@ export class AmLyrics extends LitElement {
     this.currentPrimaryActiveLine = null;
     this.lastPrimaryActiveLine = null;
     this.activeLineIds.clear();
-
-    this.setBackgroundExpandedLine(null);
+    this.animatingLines = [];
 
     // Find the clicked line element and scroll to it with forceScroll (like YouLyPlus)
     // Timestamps are already in milliseconds — match the data-start-time attribute directly
@@ -6917,44 +4790,19 @@ export class AmLyrics extends LitElement {
       // Reset currentScrollOffset to actual scroll position to prevent stale delta
       this.currentScrollOffset = -this.lyricsContainer.scrollTop;
 
-      // Set click-seek cooldown to prevent updated() scroll from fighting, and
-      // briefly freeze tapped line progress for 100ms (iOS lineTapProgressFreeze).
+      // Set click-seek cooldown to prevent updated() scroll from fighting
       this.isClickSeeking = true;
-      this.tapFreezeUntil = performance.now() + LINE_TAP_PROGRESS_FREEZE_MS;
       if (this.clickSeekTimeout) clearTimeout(this.clickSeekTimeout);
-      if (this.tapFreezeTimeout) clearTimeout(this.tapFreezeTimeout);
       this.clickSeekTimeout = setTimeout(() => {
         this.isClickSeeking = false;
-      }, LINE_TAP_SETTLE_MS);
-      this.tapFreezeTimeout = setTimeout(() => {
-        this.tapFreezeUntil = 0;
-        this.tapFreezeTimeout = undefined;
-        if (this.lyrics) {
-          for (const lineIndex of this.activeLineIndices) {
-            const lineElement = this._getLineElement(lineIndex);
-            if (
-              lineElement?.classList.contains('active') &&
-              !this.rewindingLines.has(lineElement)
-            ) {
-              AmLyrics.updateSyllablesForLine(
-                lineElement,
-                this.currentTime,
-                this.shouldReduceMotion,
-                true,
-              );
-              AmLyrics.seekLineWipes(lineElement, this.currentTime);
-            }
-          }
-        }
-      }, LINE_TAP_PROGRESS_FREEZE_MS);
+      }, 800);
 
       this.scrollToActiveLineYouLy(clickedLineElement, true);
-      this.setBackgroundExpandedLine(clickedLineElement);
     }
 
     const event = new CustomEvent('line-click', {
       detail: {
-        timestamp: line.timestamp + this.getEffectiveSpatialOffset(),
+        timestamp: line.timestamp,
       },
       bubbles: true,
       composed: true,
@@ -6965,7 +4813,6 @@ export class AmLyrics extends LitElement {
   private static getBackgroundTextPlacement(
     line: LyricsLine,
   ): 'before' | 'after' {
-    if (line.backgroundPosition) return line.backgroundPosition;
     if (
       !line.backgroundText ||
       line.backgroundText.length === 0 ||
@@ -6981,18 +4828,85 @@ export class AmLyrics extends LitElement {
     return backgroundTextStartTime < mainTextStartTime ? 'before' : 'after';
   }
 
+  private scrollToActiveLine() {
+    if (!this.lyricsContainer || this.activeLineIndices.length === 0) {
+      return;
+    }
+
+    // Scroll to the first active line
+    const firstActiveLineIndex = Math.min(...this.activeLineIndices);
+    const activeLineElement = this.lyricsContainer.querySelector(
+      `.lyrics-line:nth-child(${firstActiveLineIndex + 1})`,
+    ) as HTMLElement;
+
+    if (activeLineElement) {
+      const containerHeight = this.lyricsContainer.clientHeight;
+      const lineTop = activeLineElement.offsetTop;
+      const lineHeight = activeLineElement.clientHeight;
+
+      // Check if the line has background text placed before the main text
+      const hasBackgroundBefore = activeLineElement.querySelector(
+        '.background-text.before',
+      );
+
+      // Calculate the offset to center the main text content, accounting for background text placement
+      let offsetAdjustment = 0;
+      if (hasBackgroundBefore) {
+        const backgroundElement = hasBackgroundBefore as HTMLElement;
+        offsetAdjustment = backgroundElement.clientHeight / 2; // Adjust to focus on main content
+      }
+
+      const top =
+        lineTop - containerHeight / 2 + lineHeight / 2 - offsetAdjustment;
+
+      // Use requestAnimationFrame for smoother iOS performance
+      requestAnimationFrame(() => {
+        this.isProgrammaticScroll = true;
+        this.lyricsContainer?.scrollTo({ top, behavior: 'smooth' });
+        // Reset the flag after a short delay to allow the scroll to complete
+        setTimeout(() => {
+          this.isProgrammaticScroll = false;
+        }, 100);
+      });
+    }
+  }
+
+  private scrollToInstrumental(insertBeforeIndex: number) {
+    if (!this.lyricsContainer) return;
+
+    // Find the gap element by ID instead of nth-child
+    const gapTarget = this.lyricsContainer.querySelector(
+      `#gap-${insertBeforeIndex}`,
+    ) as HTMLElement | null;
+
+    if (gapTarget) {
+      // Use same scroll position as lyrics (scroll-padding-top from top), not center
+      // This matches YouLyPlus behavior where gaps don't scroll to a different position
+      const paddingTop = this.getScrollPaddingTop();
+      const targetTranslateY = paddingTop - gapTarget.offsetTop;
+
+      this.isProgrammaticScroll = true;
+      this.clearPastLineHighlights();
+      this.animateScrollYouLy(targetTranslateY, false);
+
+      setTimeout(() => {
+        this.isProgrammaticScroll = false;
+      }, 250);
+    }
+  }
+
   // === YouLyPlus-style Animation Methods ===
 
   /**
    * Get the scroll padding top value from CSS variable
    */
   private getScrollPaddingTop(): number {
-    if (!this.lyricsContainer) return 0;
-    if (this.cachedScrollPaddingTop !== undefined)
+    if (this.cachedScrollPaddingTop !== null)
       return this.cachedScrollPaddingTop;
-    const style = getComputedStyle(this.lyricsContainer);
+    if (!this.lyricsContainer) return 0;
+    const style = getComputedStyle(this);
     const paddingTopValue =
-      style.getPropertyValue('--lyrics-scroll-padding-top') || '12%';
+      style.getPropertyValue('--lyrics-scroll-padding-top') || '25%';
     let result: number;
     if (paddingTopValue.includes('%')) {
       result =
@@ -7004,424 +4918,263 @@ export class AmLyrics extends LitElement {
     return result;
   }
 
-  private cancelLineScrollAnimation(): void {
-    this.jumpCrossfadeToken += 1;
-    this.activeJumpAnimation?.cancel();
-    this.activeJumpAnimation = undefined;
-    this.lineSprings.forEach((spring, line) => {
-      line.style.removeProperty('transform');
-      spring.animation.cancel();
-      line.style.removeProperty('will-change');
-    });
-    this.lineSprings.clear();
-  }
-
-  private lineSprings = new Map<
-    HTMLElement,
-    {
-      animation: Animation;
-      position: number;
-      velocity: number;
-      delay: number;
-      frequency: number;
-      damping: number;
-      startedAt: number;
-    }
-  >();
-
-  private getLayoutScrollHeight(): number {
-    const parent = this.lyricsContainer;
-    if (!parent) return 0;
-    const last =
-      this.footerElement || (parent.lastElementChild as HTMLElement | null);
-    if (!last) return parent.scrollHeight;
-    if (this.cachedFooterMarginBottom === undefined) {
-      this.cachedFooterMarginBottom =
-        Number.parseFloat(getComputedStyle(last).marginBottom) || 0;
-    }
-    if (this.cachedContainerPaddingBottom === undefined) {
-      this.cachedContainerPaddingBottom =
-        Number.parseFloat(getComputedStyle(parent).paddingBottom) || 0;
-    }
-    return Math.max(
-      parent.clientHeight,
-      last.offsetTop +
-        last.offsetHeight +
-        this.cachedFooterMarginBottom +
-        this.cachedContainerPaddingBottom,
-    );
-  }
-
+  /**
+   * Animate scroll with staggered delay for smooth YouLyPlus-style scrolling
+   */
   private animateScrollYouLy(
     newTranslateY: number,
-    _forceScroll?: boolean,
-    _scrollDuration?: number,
-    referenceElement: HTMLElement | null = null,
+    forceScroll = false,
+    scrollDuration: number | undefined = undefined,
   ): void {
     if (!this.lyricsContainer) return;
     const parent = this.lyricsContainer;
-    const currentTop = parent.scrollTop;
-    const requestedDelta = -newTranslateY - currentTop;
-    if (this.shouldReduceMotion || this.lineMotion === 'instant') {
-      this.cancelLineScrollAnimation();
-      parent.scrollTop = Math.max(0, -newTranslateY);
-      this.currentScrollOffset = -parent.scrollTop;
-      this.pendingLayoutOffsets.clear();
-      return;
+    const targetTop = Math.max(0, -newTranslateY);
+
+    if (!this.scrollAnimationState) {
+      this.scrollAnimationState = {
+        isAnimating: false,
+        pendingUpdate: null,
+      };
+      this.animatingLines = [];
     }
-    if (Math.abs(requestedDelta) < 0.5 && !this.pendingLayoutOffsets.size)
-      return;
-    const lines = this.cachedLineArray.length
-      ? this.cachedLineArray
-      : Array.from(parent.querySelectorAll<HTMLElement>('.lyrics-line'));
-    const reference = lines.indexOf(
-      referenceElement || this.currentPrimaryActiveLine || lines[0],
-    );
-    // iOS 16.4+: tap seeks use (2, 260, 50); sequential word-synced steps use
-    // gap-adaptive SBS spring; default line changes use (1, 100, 18).
-    const fromTap = this.isClickSeeking;
-    let frequency = 10;
-    let damping = 9;
-    const prevRefIdx = this.lastPrimaryActiveLine
-      ? lines.indexOf(this.lastPrimaryActiveLine)
-      : -1;
-    if (fromTap) {
-      frequency = Math.sqrt(130);
-      damping = 12.5;
-    } else if (!this.cachedIsUnsynced && this.lyrics && reference >= 0) {
-      const targetIdx = AmLyrics.getLineIndexFromElement(lines[reference]);
-      const prevIdx = this.lastPrimaryActiveLine
-        ? AmLyrics.getLineIndexFromElement(this.lastPrimaryActiveLine)
-        : null;
+
+    const animState = this.scrollAnimationState;
+
+    if (animState.isAnimating && !forceScroll) {
+      const pendingTop =
+        animState.pendingUpdate === null
+          ? null
+          : Math.max(0, -animState.pendingUpdate);
       if (
-        targetIdx !== null &&
-        this.lyrics[targetIdx]?.isWordSynced !== false
+        Math.abs(parent.scrollTop - targetTop) < 2 ||
+        (pendingTop !== null && Math.abs(pendingTop - targetTop) < 2)
       ) {
-        if (targetIdx === 0 && prevIdx === null) {
-          ({ frequency, damping } = getSbsLineSpringParams(0));
-        } else if (
-          targetIdx > 0 &&
-          prevIdx !== null &&
-          targetIdx - prevIdx === 1
-        ) {
-          const prevEnd = this.getEffectiveLineEndTime(targetIdx - 1);
-          const gapSec = Math.max(
-            0,
-            (this.lyrics[targetIdx].timestamp - prevEnd) / 1000,
-          );
-          ({ frequency, damping } = getSbsLineSpringParams(gapSec));
-        }
+        return;
       }
-    }
-    // Sample the analytic spring once. The compositor advances translation;
-    // playback work, lyric painting and JS frame scheduling cannot hold it up.
-    // Read all layout boxes before cancelling anything or changing scrollTop.
-    const now = performance.now();
-    const firstVisibleIndex = Math.max(0, reference - 20);
-    const rawPoses = lines
-      .slice(firstVisibleIndex, reference + 21)
-      .map((line, localIndex) => {
-        const index = firstVisibleIndex + localIndex;
-        const previous = this.lineSprings.get(line);
-        let currentTimeSec = 0;
-        if (previous) {
-          if (previous.animation.startTime !== null) {
-            currentTimeSec = Math.max(
-              0,
-              Number(previous.animation.currentTime || 0) / 1000,
-            );
-          } else {
-            currentTimeSec = Math.max(0, (now - previous.startedAt) / 1000);
-          }
-        }
-        const age = previous ? Math.max(0, currentTimeSec - previous.delay) : 0;
-        const pose = previous
-          ? sampleSpring(
-              previous.position,
-              previous.velocity,
-              age,
-              previous.frequency,
-              previous.damping,
-            )
-          : { position: 0, velocity: 0 };
-        const { position } = pose;
-        const stillMoving =
-          Boolean(previous) &&
-          (Math.abs(position) > 1.5 || Math.abs(pose.velocity) > 25);
-        return {
-          line,
-          index,
-          top: line.offsetTop,
-          height: line.offsetHeight,
-          previous,
-          currentTimeSec,
-          moving: stillMoving,
-          position: position + (this.pendingLayoutOffsets.get(line) || 0),
-          velocity: stillMoving ? pose.velocity : 0,
-        };
-      });
-    // Read layout scroll range BEFORE mutating any styles/animations.
-    // offsetTop and offsetHeight are unaffected by CSS transforms, so this
-    // avoids a forced synchronous reflow after cancelling animations.
-    const { clientHeight } = parent;
-    const layoutScrollHeight = this.getLayoutScrollHeight();
-    // Only treat the scroll as a mid-flight retarget if a row is still visibly
-    // moving; otherwise settled springs (<0.5px) would suppress the next stagger.
-    const retargeting = rawPoses.some(entry => entry.moving);
-    const staggerStep = fromTap || requestedDelta < 0 ? 0.025 : 0.05;
-    const poses = rawPoses.map(entry => {
-      const steps =
-        requestedDelta >= 0 ? entry.index - reference : reference - entry.index;
-      // Keep an in-flight cascade's remaining delays. A row that settled
-      // early must not start a fresh stagger while its neighbours are moving.
-      let delay = 0;
-      if (this.lineMotion !== 'uniform') {
-        if (retargeting && entry.previous) {
-          delay = Math.max(0, entry.previous.delay - entry.currentTimeSec);
-        } else if (!retargeting) {
-          delay = Math.max(0, steps) * staggerStep;
-        }
-      }
-      return {
-        line: entry.line,
-        index: entry.index,
-        top: entry.top,
-        height: entry.height,
-        moving: entry.moving,
-        position: entry.position,
-        velocity: entry.velocity,
-        delay,
-      };
-    });
-    this.pendingLayoutOffsets.clear();
-    const target = AmLyrics.clamp(
-      -newTranslateY,
-      0,
-      Math.max(0, layoutScrollHeight - clientHeight),
-    );
-    const delta = target - currentTop;
-    const refLine = lines[reference];
-    const refTop = refLine?.offsetTop ?? target;
-    const refBottom = refTop + (refLine?.offsetHeight ?? 0);
-    const isTargetOffscreen =
-      refBottom < currentTop || refTop > currentTop + clientHeight;
-    // Large-jump crossfade (iOS SyncedLyricsVisualExperienceManager.jumpTo):
-    // fade out over 0.25s when target is offscreen, snap offset, fade back in.
-    if (
-      !fromTap &&
-      !retargeting &&
-      prevRefIdx >= 0 &&
-      isTargetOffscreen &&
-      Math.abs(delta) > clientHeight
-    ) {
-      this.cancelLineScrollAnimation();
-      const token = this.jumpCrossfadeToken;
-      const fadeOut = parent.animate([{ opacity: 1 }, { opacity: 0 }], {
-        duration: 250,
-        easing: 'ease-in-out',
-        fill: 'forwards',
-      });
-      this.activeJumpAnimation = fadeOut;
-      fadeOut.finished
-        .then(() => {
-          if (token !== this.jumpCrossfadeToken || !this.lyricsContainer)
-            return;
-          fadeOut.cancel();
-          parent.scrollTop = target;
-          this.currentScrollOffset = -target;
-          const fadeIn = parent.animate([{ opacity: 0 }, { opacity: 1 }], {
-            duration: 250,
-            easing: 'ease-in-out',
-          });
-          this.activeJumpAnimation = fadeIn;
-          fadeIn.finished
-            .then(() => {
-              if (this.activeJumpAnimation === fadeIn) {
-                this.activeJumpAnimation = undefined;
-              }
-            })
-            .catch(() => undefined);
-        })
-        .catch(() => {
-          fadeOut.cancel();
-        });
+      animState.pendingUpdate = newTranslateY;
       return;
     }
-    // Cover the entire swept viewport, not just its destination. Retargeted
-    // rows retain their motion; distant rows need no sampled spring or layer.
-    const visibleStart = Math.min(currentTop, target) - 80;
-    const visibleEnd = Math.max(currentTop, target) + clientHeight + 80;
-    const springDurationSec = Math.max(
-      0.6,
-      Math.min(2.0, getSpringSettlingDurationMs(frequency, damping) / 1000),
-    );
-    const toAnimate: Array<{
-      line: HTMLElement;
-      position: number;
-      velocity: number;
-      delay: number;
-      frames: ReturnType<typeof createLineSpringFrames>;
-    }> = [];
-    const nextAnimatingLines = new Set<HTMLElement>();
-    poses.forEach(
-      ({
-        line,
-        index,
-        top,
-        height,
-        moving,
-        position: previousPosition,
-        velocity,
-        delay,
-      }) => {
-        const position = previousPosition + delta;
-        if (
-          Math.abs(index - reference) > 20 ||
-          (!moving && (top + height < visibleStart || top > visibleEnd)) ||
-          (Math.abs(position) < 0.1 && Math.abs(velocity) < 0.1)
-        )
-          return;
-        const frames = createLineSpringFrames(
-          position,
-          velocity,
-          frequency,
-          'transform',
-          delay,
-          damping,
-          springDurationSec,
-        );
-        toAnimate.push({ line, position, velocity, delay, frames });
-        nextAnimatingLines.add(line);
-      },
-    );
 
-    // Phase 1: Cancel old springs and batch all will-change & frame-0 transform
-    // updates together BEFORE calling line.animate() so style recalc runs once
-    // and WebKit holds frame 0 synchronously across the scrollTop commit.
-    const nextTransformByLine = new Map<HTMLElement, string>();
-    for (const item of toAnimate) {
-      if (item.frames[0]?.transform) {
-        nextTransformByLine.set(item.line, item.frames[0].transform);
-      }
+    if (this.scrollAnimationTimeout) {
+      clearTimeout(this.scrollAnimationTimeout);
+      this.scrollAnimationTimeout = undefined;
     }
-    const prevAnimatingLines = new Set<HTMLElement>();
-    this.lineSprings.forEach((spring, line) => {
-      const lineTarget = line;
-      const nextTransform = nextTransformByLine.get(line);
-      if (nextTransform) {
-        lineTarget.style.transform = nextTransform;
-      } else {
-        lineTarget.style.removeProperty('transform');
+    if (this.scrollUnlockTimeout) {
+      clearTimeout(this.scrollUnlockTimeout);
+      this.scrollUnlockTimeout = undefined;
+    }
+
+    const { animatingLines } = this;
+
+    const appliedTranslateY = -targetTop;
+    const prevOffset = -parent.scrollTop;
+    const delta = prevOffset - appliedTranslateY;
+    this.currentScrollOffset = appliedTranslateY;
+
+    // Skip animation if already at the target position (e.g., first lines at top)
+    if (Math.abs(parent.scrollTop - targetTop) < 1 && Math.abs(delta) < 1) {
+      animState.isAnimating = false;
+      animState.pendingUpdate = null;
+      return;
+    }
+
+    if (forceScroll) {
+      // Clean up any lingering scroll animations before smooth scroll
+      for (const line of animatingLines) {
+        line.classList.remove('scroll-animate');
+        line.style.removeProperty('--scroll-delta');
+        line.style.removeProperty('--lyrics-line-delay');
+        line.style.removeProperty('--scroll-duration');
       }
-      spring.animation.cancel();
-      prevAnimatingLines.add(line);
-      if (!nextAnimatingLines.has(line)) {
-        lineTarget.style.removeProperty('will-change');
+      animatingLines.length = 0;
+      parent.scrollTo({ top: targetTop, behavior: 'smooth' });
+      animState.isAnimating = false;
+      animState.pendingUpdate = null;
+      return;
+    }
+
+    // --- Step 1: Remove scroll-animate and custom properties from ALL
+    // previously animating lines so stale deltas don't interfere. ---
+    for (const line of animatingLines) {
+      line.classList.remove('scroll-animate');
+      line.style.removeProperty('--scroll-delta');
+      line.style.removeProperty('--lyrics-line-delay');
+      line.style.removeProperty('--scroll-duration');
+    }
+    animatingLines.length = 0;
+
+    // Get lines for staggered animation — use cached array
+    if (this.cachedLineArray.length === 0) {
+      const lineElements =
+        this.lyricsContainer.querySelectorAll('.lyrics-line');
+      this.cachedLineArray = Array.from(lineElements) as HTMLElement[];
+    }
+    const lineArray = this.cachedLineArray;
+
+    const referenceLine =
+      this.currentPrimaryActiveLine ||
+      this.lastPrimaryActiveLine ||
+      lineArray[0];
+
+    if (!referenceLine) return;
+
+    const referenceIndex = lineArray.indexOf(referenceLine);
+    if (referenceIndex === -1) return;
+
+    const duration = Math.min(
+      450,
+      scrollDuration ?? SCROLL_ANIMATION_DURATION_MS,
+    );
+    const delayIncrement = duration * 0.1;
+    const lookAhead = 20;
+    const len = lineArray.length;
+
+    const start = Math.max(0, referenceIndex - lookAhead);
+    const end = Math.min(len, referenceIndex + lookAhead);
+
+    let maxAnimationDuration = 0;
+    const newAnimatingLines: HTMLElement[] = [];
+    const scrollingDown = delta >= 0;
+
+    if (scrollingDown) {
+      let delayCounter = 0;
+      for (let i = start; i < end; i += 1) {
+        const line = lineArray[i];
+        const delay = i >= referenceIndex ? delayCounter * delayIncrement : 0;
+
+        if (i >= referenceIndex && !line.classList.contains('lyrics-gap')) {
+          delayCounter += 1;
+        }
+
+        line.style.setProperty('--scroll-delta', `${delta}px`);
+        line.style.setProperty('--lyrics-line-delay', `${delay}ms`);
+        line.style.setProperty('--scroll-duration', `${duration + 100}ms`);
+
+        newAnimatingLines.push(line);
+
+        const lineDuration = duration + delay;
+        if (lineDuration > maxAnimationDuration) {
+          maxAnimationDuration = lineDuration;
+        }
       }
-    });
-    this.lineSprings.clear();
-    for (const { line, frames } of toAnimate) {
-      if (!prevAnimatingLines.has(line)) {
-        line.style.setProperty('will-change', 'transform');
-        if (frames[0]?.transform) {
-          line.style.transform = frames[0].transform;
+    } else {
+      let delayCounter = 0;
+      for (let i = end - 1; i >= start; i -= 1) {
+        const line = lineArray[i];
+        const delay = i <= referenceIndex ? delayCounter * delayIncrement : 0;
+
+        if (i <= referenceIndex && !line.classList.contains('lyrics-gap')) {
+          delayCounter += 1;
+        }
+
+        line.style.setProperty('--scroll-delta', `${delta}px`);
+        line.style.setProperty('--lyrics-line-delay', `${delay}ms`);
+        line.style.setProperty('--scroll-duration', `${duration + 100}ms`);
+
+        newAnimatingLines.push(line);
+
+        const lineDuration = duration + delay;
+        if (lineDuration > maxAnimationDuration) {
+          maxAnimationDuration = lineDuration;
         }
       }
     }
 
-    // Phase 2: Launch all WAAPI scroll springs together with zero interleaved writes.
-    const duration = springDurationSec;
-    const startedAt = performance.now();
-    for (const { line, position, velocity, delay, frames } of toAnimate) {
-      const animation = line.animate(frames, {
-        duration: (duration + delay) * 1000,
-        fill: 'both',
-        easing: 'linear',
-      });
-      this.lineSprings.set(line, {
-        animation,
-        position,
-        velocity,
-        delay,
-        frequency,
-        damping,
-        startedAt,
-      });
-      animation.onfinish = () => {
-        if (this.lineSprings.get(line)?.animation !== animation) return;
-        line.style.removeProperty('transform');
-        animation.cancel();
-        line.style.removeProperty('will-change');
-        this.lineSprings.delete(line);
-      };
+    // --- Step 3: Force reflow so the browser sees the class removal ---
+    // Use offsetHeight which is cheaper than getBoundingClientRect
+    // eslint-disable-next-line no-void
+    void parent.offsetHeight;
+
+    // --- Step 4: Re-add scroll-animate class to start fresh animations ---
+    for (const line of newAnimatingLines) {
+      line.classList.add('scroll-animate');
+      animatingLines.push(line);
     }
-    // Commit scrollTop immediately after scheduling the compensating WAAPI
-    // animations so both commit together on the next paint without WebKit's
-    // pause/currentTime/play + delay desync.
-    parent.scrollTop = target;
-    this.currentScrollOffset = -target;
+
+    animState.isAnimating = true;
+
+    // YouLyPlus-style early unlock: allow new scrolls to start after a
+    // short base duration, even if CSS animations are still running.
+    const BASE_DURATION = 400;
+    this.scrollUnlockTimeout = setTimeout(() => {
+      animState.isAnimating = false;
+      if (animState.pendingUpdate !== null) {
+        const pendingValue = animState.pendingUpdate;
+        animState.pendingUpdate = null;
+        this.animateScrollYouLy(pendingValue, false, scrollDuration);
+      }
+    }, BASE_DURATION);
+
+    this.scrollAnimationTimeout = setTimeout(() => {
+      for (let i = 0; i < animatingLines.length; i += 1) {
+        const line = animatingLines[i];
+        line.classList.remove('scroll-animate');
+        line.style.removeProperty('--scroll-delta');
+        line.style.removeProperty('--lyrics-line-delay');
+        line.style.removeProperty('--scroll-duration');
+      }
+      animatingLines.length = 0;
+      this.scrollAnimationTimeout = undefined;
+    }, maxAnimationDuration + 50);
+
+    parent.scrollTo({ top: targetTop, behavior: 'instant' });
   }
 
   /**
    * Update position classes for YouLyPlus-style opacity/blur gradients
    */
-  private clearPositionedLines(): void {
-    for (const line of this.positionedLineElements)
-      delete line.dataset.focusDistance;
-    this.positionedLineElements = [];
-  }
-
   private updatePositionClasses(lineToScroll: HTMLElement): void {
     if (!this.lyricsContainer) return;
 
-    const index = this.cachedLineArray.indexOf(lineToScroll);
-    const previous = new Set(this.positionedLineElements);
+    const positionClasses = [
+      'lyrics-activest',
+      'post-active-line',
+      'next-active-line',
+      'prev-1',
+      'prev-2',
+      'prev-3',
+      'prev-4',
+      'next-1',
+      'next-2',
+      'next-3',
+      'next-4',
+    ];
+
+    // Remove old position classes from tracked elements
+    for (const el of this.positionedLineElements) {
+      el.classList.remove(...positionClasses);
+    }
     this.positionedLineElements = [];
-    if (index >= 0) {
-      // Asymmetric iOS focus model: past lines receive 'past' (flat 3px blur),
-      // while upcoming lines step '1' -> '2' -> '3' (2px -> 3px -> 4px blur).
-      const focused = this.cachedLineArray[index];
-      if (focused.dataset.focusDistance !== '0')
-        focused.dataset.focusDistance = '0';
-      previous.delete(focused);
-      this.positionedLineElements.push(focused);
-      let pastSeen = 0;
-      for (let i = index - 1; i >= 0 && pastSeen < 12; i -= 1) {
-        const line = this.cachedLineArray[i];
-        if (!line.matches('.lyrics-gap:not(.active)')) {
-          if (line.dataset.focusDistance !== 'past')
-            line.dataset.focusDistance = 'past';
-          previous.delete(line);
-          this.positionedLineElements.push(line);
-          pastSeen += 1;
-        }
-      }
-      let futureDistance = 1;
-      for (
-        let i = index + 1;
-        i < this.cachedLineArray.length && futureDistance < 4;
-        i += 1
-      ) {
-        const line = this.cachedLineArray[i];
-        if (!line.matches('.lyrics-gap:not(.active)')) {
-          const value = String(futureDistance);
-          if (line.dataset.focusDistance !== value)
-            line.dataset.focusDistance = value;
-          previous.delete(line);
-          this.positionedLineElements.push(line);
-          futureDistance += 1;
-        }
-      }
-      const nearStart = Math.max(0, index - 18);
-      const nearEnd = Math.min(this.cachedLineArray.length - 1, index + 18);
-      for (let i = nearStart; i <= nearEnd; i += 1) {
-        const line = this.cachedLineArray[i];
-        if (line.dataset.lyricViewport === 'far') {
-          line.dataset.lyricViewport = 'near';
-        }
+
+    // Add new position classes
+    lineToScroll.classList.add('lyrics-activest');
+    this.positionedLineElements.push(lineToScroll);
+
+    if (this.cachedLineArray.length === 0) {
+      this.cachedLineArray = Array.from(
+        this.lyricsContainer.querySelectorAll('.lyrics-line'),
+      ) as HTMLElement[];
+    }
+    const lineElements = this.cachedLineArray;
+    const scrollLineIndex = lineElements.indexOf(lineToScroll);
+    if (scrollLineIndex === -1) return;
+
+    for (
+      let i = Math.max(0, scrollLineIndex - 4);
+      i <= Math.min(lineElements.length - 1, scrollLineIndex + 4);
+      i += 1
+    ) {
+      const position = i - scrollLineIndex;
+      if (position !== 0) {
+        const element = lineElements[i];
+        if (position === -1) element.classList.add('post-active-line');
+        else if (position === 1) element.classList.add('next-active-line');
+        else if (position < 0)
+          element.classList.add(`prev-${Math.abs(position)}`);
+        else element.classList.add(`next-${position}`);
+        this.positionedLineElements.push(element);
       }
     }
-    for (const line of previous) delete line.dataset.focusDistance;
   }
 
   /**
@@ -7435,34 +5188,35 @@ export class AmLyrics extends LitElement {
     if (!activeLine || !this.lyricsContainer) return;
 
     const paddingTop = this.getScrollPaddingTop();
-    const targetTop = Math.max(0, activeLine.offsetTop - paddingTop);
-    const targetTranslateY = -targetTop;
+    const targetTranslateY = paddingTop - activeLine.offsetTop;
+
+    const scrollContainerTop = this.lyricsContainer.getBoundingClientRect().top;
 
     // Skip if already at target position
     if (
       !forceScroll &&
-      !this.pendingLayoutOffsets.size &&
-      Math.abs(this.lyricsContainer.scrollTop - targetTop) < 1
+      Math.abs(
+        activeLine.getBoundingClientRect().top -
+          scrollContainerTop -
+          paddingTop,
+      ) < 1
     ) {
       return;
     }
 
     // Skip scroll if near the bottom of content and we aren't trying to scroll back up
-    if (
-      !forceScroll &&
-      !this.pendingLayoutOffsets.size &&
-      !activeLine.classList.contains('lyrics-footer')
-    ) {
+    if (!forceScroll && !activeLine.classList.contains('lyrics-footer')) {
       const parent = this.lyricsContainer;
       const atBottom =
-        parent.scrollTop + parent.clientHeight >=
-        this.getLayoutScrollHeight() - 50;
+        parent.scrollTop + parent.clientHeight >= parent.scrollHeight - 50;
+      const targetTop = Math.max(0, -(paddingTop - activeLine.offsetTop));
       if (atBottom && targetTop > parent.scrollTop - 50) {
         return;
       }
     }
 
     this.lyricsContainer.classList.remove('not-focused', 'user-scrolling');
+    this.isProgrammaticScroll = true;
     this.setUserScrolling(false);
 
     if (this.userScrollTimeoutId) {
@@ -7473,884 +5227,34 @@ export class AmLyrics extends LitElement {
     this.clearPastLineHighlights();
 
     const duration = scrollDuration ?? SCROLL_ANIMATION_DURATION_MS;
-    this.programmaticScrollUntil = Math.max(
-      this.programmaticScrollUntil,
-      performance.now() + duration + 160,
-    );
+    setTimeout(() => {
+      this.isProgrammaticScroll = false;
+    }, duration + 160);
 
-    this.animateScrollYouLy(
-      targetTranslateY,
-      forceScroll,
-      scrollDuration,
-      activeLine,
-    );
+    this.animateScrollYouLy(targetTranslateY, forceScroll, scrollDuration);
   }
 
   /**
    * Update syllable highlight animation - apply CSS wipe animation
+   * (Exact copy from YouLyPlus _updateSyllableAnimation)
    */
-  private static clamp(value: number, min: number, max: number): number {
-    return Math.min(max, Math.max(min, value));
-  }
-
-  private static getVisibleCharacterCount(element: HTMLElement): number {
-    const attrLength = parseFloat(
-      element.getAttribute('data-word-length') || '',
-    );
-    if (Number.isFinite(attrLength) && attrLength > 0) return attrLength;
-    return AmLyrics.segmentGraphemes(
-      (element.textContent || '').replace(/\s/g, ''),
-    ).length;
-  }
-
-  private static getLongWordWipeScale(charCount: number): number {
-    if (charCount <= 6) return 1;
-    return (
-      1 +
-      AmLyrics.clamp((charCount - 6) / 10, 0, 1) * LONG_WORD_WIPE_EXTRA_RATIO
-    );
-  }
-
-  private static getWipeGradientEm(charCount: number, cjk = false): number {
-    if (cjk) return CJK_WIPE_GRADIENT_EM;
-    const extra =
-      AmLyrics.clamp((charCount - 6) / 10, 0, 1) * LONG_WORD_WIPE_EXTRA_EM;
-    return BASE_WIPE_GRADIENT_EM + extra;
-  }
-
-  private static applyWipeShape(
-    element: HTMLElement,
-    charCount: number,
-    cjk = false,
-  ): void {
-    const width = AmLyrics.getWipeGradientEm(charCount, cjk);
-    element.style.setProperty('--wipe-gradient-width', `${width.toFixed(3)}em`);
-    element.style.setProperty(
-      '--wipe-gradient-half',
-      `${(width / 2).toFixed(3)}em`,
-    );
-  }
-
-  private static ensureWordWipeGeometry(
-    charSpans: HTMLElement[],
-    charCount: number,
-  ): void {
-    if (charSpans.length === 0) return;
-
-    const approxWidthCh = Math.max(1, charCount || charSpans.length);
-    charSpans.forEach((span, index) => {
-      if (!span.style.getPropertyValue('--word-wipe-width')) {
-        span.style.setProperty('--word-wipe-width', `${approxWidthCh}ch`);
-      }
-
-      if (!span.style.getPropertyValue('--char-wipe-position')) {
-        const startPct = index / Math.max(1, charSpans.length);
-        span.style.setProperty(
-          '--char-wipe-position',
-          `${-(AmLyrics.clamp(startPct, 0, 1) * approxWidthCh)}ch`,
-        );
-      }
-    });
-  }
-
-  private static clearPreHighlight(syllable: HTMLElement): void {
-    const word = AmLyrics.getWordElementForSyllable(syllable);
-    if (word) AmLyrics.clearWordWipe(word);
-    const target = syllable;
-    target.classList.remove('pre-highlight');
-    target.style.removeProperty('--pre-wipe-duration');
-    target.style.removeProperty('--pre-wipe-delay');
-    target.style.animation = '';
-    target
-      .querySelectorAll('.pre-wipe-lead')
-      .forEach(element => AmLyrics.clearPreWipeLead(element as HTMLElement));
-    AmLyrics.getCachedVirtualWordElements(
-      AmLyrics.getWordElementForSyllable(syllable),
-    ).forEach(element => {
-      const wordTarget = element as any;
-      wordTarget._wordPreWipeKey = undefined;
-    });
-  }
-
-  private static clearPreWipeLead(element: HTMLElement): void {
-    element.classList.remove('pre-wipe-lead');
-    element.style.removeProperty('--pre-wipe-duration');
-    element.style.removeProperty('--pre-wipe-delay');
-  }
-
-  private static getAdjacentWord(
-    word: HTMLElement,
-    delta: -1 | 1,
-  ): HTMLElement | null {
-    const container = word.closest(
-      '.main-vocal-container, .background-vocal-container',
-    );
-    if (!container) {
-      return (
-        delta > 0 ? word.nextElementSibling : word.previousElementSibling
-      ) as HTMLElement | null;
-    }
-    const target = container as any;
-    let words: HTMLElement[] | undefined = target._cachedContainerWords;
-    if (!words) {
-      words = Array.from(
-        container.querySelectorAll<HTMLElement>('.lyrics-word'),
-      ).filter(el => !el.closest('.lyrics-timed-romanization'));
-      target._cachedContainerWords = words;
-    }
-    const idx = words.indexOf(word);
-    return idx >= 0 ? (words[idx + delta] ?? null) : null;
-  }
-
-  private static getPreviousNonTransliterationSyllable(
-    syllables: HTMLElement[],
-    index: number,
-  ): HTMLElement | null {
-    const currentVocalTrack = AmLyrics.getVocalTrack(syllables[index]);
-    for (let i = index - 1; i >= 0; i -= 1) {
-      const candidate = syllables[i];
-      if (AmLyrics.getVocalTrack(candidate) !== currentVocalTrack) {
-        return null;
-      }
-      if (!candidate.classList.contains('transliteration')) {
-        return candidate;
-      }
-    }
-
-    return null;
-  }
-
-  private static getVocalTrack(syllable: HTMLElement): Element | null {
-    const target = syllable as any;
-    if (target._cachedVocalTrack === undefined) {
-      target._cachedVocalTrack = syllable.closest(
-        '.main-vocal-container, .background-vocal-container',
-      );
-    }
-    return target._cachedVocalTrack as Element | null;
-  }
-
-  private static getRenderedWordSyllables(
-    syllable: HTMLElement,
-  ): HTMLElement[] {
-    const wordElement = AmLyrics.getWordElementForSyllable(syllable);
-    const cacheTarget = wordElement as any;
-    if (cacheTarget?._cachedWordSyllables) {
-      return cacheTarget._cachedWordSyllables as HTMLElement[];
-    }
-    const wordElements = AmLyrics.getCachedVirtualWordElements(wordElement);
-    const wordSyllables = wordElements
-      .flatMap(
-        element =>
-          Array.from(
-            element.querySelectorAll('.lyrics-syllable'),
-          ) as HTMLElement[],
-      )
-      .filter(
-        wordSyllable => !wordSyllable.classList.contains('transliteration'),
-      );
-    wordElements.forEach(element => {
-      const target = element as any;
-      target._cachedWordSyllables = wordSyllables;
-    });
-    return wordSyllables;
-  }
-
-  private static wordWipes = new WeakMap<HTMLElement, WordWipe>();
-
-  private static wipeClocks = new WeakMap<Animation, number>();
-
-  private static readonly supportsMaskedWipes =
-    typeof CSS !== 'undefined' &&
-    CSS.supports('mask-image', 'linear-gradient(#000, transparent)') &&
-    typeof KeyframeEffect !== 'undefined' &&
-    'pseudoElement' in KeyframeEffect.prototype;
-
-  private static getAnimationAnchorTime(): number | null {
-    const timelineTime = document.timeline?.currentTime;
-    if (typeof timelineTime !== 'number') return null;
-    const now = performance.now();
-    return now > timelineTime && now - timelineTime < 10000
-      ? now
-      : timelineTime;
-  }
-
-  private static setWordWipePosition(element: HTMLElement, position: string) {
-    if (!AmLyrics.supportsMaskedWipes)
-      element.style.setProperty('background-position', position);
-    element.style.setProperty('--word-wipe-position', position);
-  }
-
-  private static getWordWipe(syllable: HTMLElement): WordWipe | undefined {
-    if (
-      syllable.classList.contains('line-synced') ||
-      syllable.classList.contains('transliteration')
-    )
-      return undefined;
-    const words = AmLyrics.getCachedVirtualWordElements(
-      AmLyrics.getWordElementForSyllable(syllable),
-    );
-    const word = words[0];
-    if (!word) return undefined;
-    const cached = AmLyrics.wordWipes.get(word);
-    if (cached) return cached;
-    const syllables = AmLyrics.getRenderedWordSyllables(syllable);
-    const fragments: WordWipe['fragments'] = [];
-    const segments: WordWipe['segments'] = [];
-    let width = 0;
-    for (const segment of syllables) {
-      const chars = AmLyrics.getCachedCharSpans(segment);
-      const targets = chars.length ? chars : [segment];
-      let segmentWidth = 0;
-      let syllableFontSize = 0;
-      let syllablePadding = 0;
-      for (let tIdx = 0; tIdx < targets.length; tIdx += 1) {
-        const element = targets[tIdx];
-        const style = getComputedStyle(element);
-        const fragmentWidth = Number.parseFloat(style.width);
-        // eslint-disable-next-line no-continue
-        if (!Number.isFinite(fragmentWidth) || fragmentWidth <= 0) continue;
-        if (syllableFontSize === 0) {
-          syllableFontSize = Number.parseFloat(style.fontSize);
-          syllablePadding = Math.max(
-            Number.parseFloat(style.paddingLeft) || 0,
-            Number.parseFloat(style.paddingRight) || 0,
-          );
-        }
-        const motion = element.parentElement?.classList.contains('char-motion')
-          ? element.parentElement
-          : null;
-        let marginStart = 0;
-        if (motion) {
-          const cachedKernEm = (motion as any)._kernEm;
-          if (typeof cachedKernEm === 'number') {
-            marginStart = cachedKernEm * syllableFontSize;
-          } else if (motion.style.marginInlineStart) {
-            const motionStyle = getComputedStyle(motion);
-            marginStart =
-              Number.parseFloat(
-                motionStyle.marginInlineStart || motionStyle.marginLeft || '0',
-              ) || 0;
-          }
-        }
-        width += marginStart;
-        segmentWidth += marginStart;
-        fragments.push({
-          element,
-          width: fragmentWidth,
-          offset: Math.max(0, width),
-          fontSize: syllableFontSize,
-          padding: syllablePadding,
-        });
-        width += fragmentWidth;
-        segmentWidth += fragmentWidth;
-      }
-      segments.push({
-        start: Number(segment.dataset.startTime),
-        end: Number(segment.dataset.endTime),
-        width: Math.max(0, segmentWidth),
-      });
-    }
-    if (!width || !segments.length) return undefined;
-    const start = Math.min(...segments.map(segment => segment.start));
-    let end = Math.max(start + 1, ...segments.map(segment => segment.end));
-    const nextWord = AmLyrics.getAdjacentWord(words[words.length - 1], 1);
-    const nextStart = Number(nextWord?.dataset.virtualWordStart);
-    // Some providers overlap adjacent words. Finish the preceding edge at the
-    // next word's timestamp while retaining the soft pre-wipe handoff.
-    if (nextStart > start) end = Math.min(end, nextStart);
-    const text = syllables
-      .map(segment => segment.textContent || '')
-      .join('')
-      .replace(/\s/g, '');
-    const count = AmLyrics.segmentGraphemes(text).length;
-    const cjk = /[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(
-      text,
-    );
-    const fontSize = fragments[0]?.fontSize || 16;
-    const feather = fontSize * AmLyrics.getWipeGradientEm(count, cjk);
-    const firstSegmentCount = AmLyrics.segmentGraphemes(
-      (syllables[0]?.textContent || '').replace(/\s/g, ''),
-    ).length;
-    const wipe: WordWipe = {
-      words,
-      syllables,
-      fragments,
-      segments,
-      width,
-      count,
-      cjk,
-      fontSize,
-      feather,
-      firstSegmentCount,
-      start,
-      end,
-      visualEnd: end,
-      rtl: syllable.classList.contains('rtl-text'),
-      animations: [],
-      epoch: start,
-      prepared: false,
-      settled: false,
-    };
-    words.forEach(element => AmLyrics.wordWipes.set(element, wipe));
-    return wipe;
-  }
-
-  private static linkContinuousWordWipes(
-    words: Array<{ wipe?: WordWipe }>,
-  ): void {
-    const uniqueWipes: WordWipe[] = [];
-    const seen = new Set<WordWipe>();
-    for (let i = 0; i < words.length; i += 1) {
-      const { wipe } = words[i];
-      if (wipe && !seen.has(wipe)) {
-        seen.add(wipe);
-        uniqueWipes.push(wipe);
-      }
-    }
-    if (uniqueWipes.length < 2) return;
-
-    const geom = uniqueWipes.map(wipe => {
-      const firstEl = wipe.words[0];
-      const lastEl = wipe.words[wipe.words.length - 1];
-      return {
-        firstRect: firstEl.getBoundingClientRect(),
-        lastRect: lastEl.getBoundingClientRect(),
-        track: firstEl.closest(
-          '.main-vocal-container, .background-vocal-container',
-        ),
-      };
-    });
-
-    const n = uniqueWipes.length;
-    const chainedNext = new Array<boolean>(n).fill(false);
-    const spaceGapNext = new Array<number>(n).fill(0);
-    const factor = new Array<number>(n).fill(1);
-
-    for (let i = 0; i < n - 1; i += 1) {
-      const a = uniqueWipes[i];
-      const b = uniqueWipes[i + 1];
-      const ga = geom[i];
-      const gb = geom[i + 1];
-      const gapMs = b.start - a.end;
-      if (
-        ga.track === gb.track &&
-        a.rtl === b.rtl &&
-        ga.lastRect.width > 0 &&
-        gb.firstRect.width > 0 &&
-        gapMs >= 0 &&
-        gapMs <= CONTINUOUS_WIPE_MAX_GAP_MS
-      ) {
-        const lineTol = Math.max(a.fontSize, b.fontSize) * 0.6;
-        if (Math.abs(gb.firstRect.top - ga.lastRect.top) <= lineTol) {
-          const spaceGap = a.rtl
-            ? ga.firstRect.left - gb.lastRect.right
-            : gb.firstRect.left - ga.lastRect.right;
-          if (
-            spaceGap >= -2 &&
-            spaceGap <= Math.max(a.fontSize, b.fontSize) * 1.5
-          ) {
-            chainedNext[i] = true;
-            spaceGapNext[i] = spaceGap;
-            if (a.count <= 2) factor[i] = 0.5;
-            else if (b.firstSegmentCount < 3) factor[i] = 0.25;
-            else factor[i] = 0.12;
-          }
-        }
-      }
-    }
-
-    const startTip = new Array<number>(n);
-    const endTip = new Array<number>(n);
-    const speed = new Array<number>(n);
-
-    for (let i = 0; i < n; i += 1) {
-      const w = uniqueWipes[i];
-      const pad = w.fragments[0]?.padding ?? 0;
-      endTip[i] = chainedNext[i]
-        ? w.width + w.feather * factor[i]
-        : w.width + w.feather;
-      if (i > 0 && chainedNext[i - 1]) {
-        const prev = uniqueWipes[i - 1];
-        const rawStart = prev.feather * factor[i - 1] - spaceGapNext[i - 1];
-        startTip[i] = Math.max(
-          -w.feather - pad,
-          Math.min(rawStart, w.feather * 0.18, endTip[i] - 1),
-        );
-      } else {
-        startTip[i] = -pad;
-      }
-      speed[i] = Math.max(
-        0.02,
-        (endTip[i] - startTip[i]) / Math.max(1, w.end - w.start),
-      );
-    }
-
-    for (let i = 0; i < n; i += 1) {
-      const wipe = uniqueWipes[i];
-      const pad = wipe.fragments[0]?.padding ?? 0;
-      wipe.startTip = startTip[i];
-      wipe.endTip = endTip[i];
-      if (i > 0 && chainedNext[i - 1] && startTip[i] > -pad) {
-        const prev = uniqueWipes[i - 1];
-        const leadMs = Math.min(
-          prev.end - prev.start,
-          (startTip[i] + pad) / speed[i - 1],
-        );
-        wipe.preTipStart = prev.end - leadMs;
-        wipe.preTipEnd = prev.end;
-        wipe.epoch = wipe.preTipStart;
-      } else {
-        wipe.preTipStart = undefined;
-        wipe.preTipEnd = undefined;
-        wipe.epoch = wipe.start;
-      }
-      if (chainedNext[i]) {
-        const next = uniqueWipes[i + 1];
-        const tailDist = Math.max(0, wipe.width + wipe.feather - endTip[i]);
-        const tailDur = Math.min(
-          250,
-          Math.max(16, tailDist / Math.max(0.05, speed[i + 1])),
-        );
-        wipe.tailStart = next.start;
-        wipe.visualEnd = next.start + tailDur;
-      } else {
-        wipe.tailStart = undefined;
-        wipe.visualEnd = wipe.end;
-      }
-    }
-  }
-
-  private static startWordWipe(
-    wipe: WordWipe,
-    time: number,
-    epoch = wipe.epoch,
-    restore = false,
-    pendingAnimateQueue: Array<() => void> | undefined = undefined,
-  ): void {
-    if (wipe.animations.length) {
-      if (restore) {
-        for (const animation of wipe.animations) {
-          // eslint-disable-next-line no-continue
-          if (animation.playState !== 'idle') continue;
-          const effect = animation.effect as KeyframeEffect | null;
-          const target = effect?.target;
-          const fragment = wipe.fragments.find(item => item.element === target);
-          if (target instanceof HTMLElement && fragment) {
-            target.classList.remove('wipe-complete');
-            const feather =
-              fragment.fontSize *
-              Number.parseFloat(
-                target.style.getPropertyValue('--wipe-gradient-width'),
-              );
-            AmLyrics.setWordWipePosition(
-              target,
-              wipe.rtl
-                ? `${(fragment.width + fragment.padding) / fragment.fontSize}em 50%`
-                : `${(-wipe.width - feather - fragment.padding) / fragment.fontSize}em 50%`,
-            );
-          }
-          animation.play();
-          animation.currentTime = Math.min(
-            time - wipe.epoch,
-            Number(animation.effect?.getComputedTiming().endTime),
-          );
-        }
-        // eslint-disable-next-line no-param-reassign
-        wipe.settled = false;
-      }
-      return;
-    }
-    if (wipe.prepared && !restore) return;
-    if (wipe.settled && !restore) return;
-    const startEpoch = Math.min(epoch, wipe.start);
-    const totalEnd = Math.max(wipe.visualEnd, wipe.end);
-    const duration = Math.max(1, totalEnd - startEpoch);
-    const pad = wipe.fragments[0]?.padding ?? 0;
-    const resolvedStartTip = wipe.startTip ?? -pad;
-    const resolvedEndTip = wipe.endTip ?? wipe.width + wipe.feather;
-    const fullEndTip = wipe.width + wipe.feather;
-    const tipStops: Array<{ offset: number; tip: number }> = [];
-    if (wipe.preTipStart !== undefined && startEpoch < wipe.start) {
-      tipStops.push({ offset: 0, tip: -pad });
-      if (wipe.preTipEnd !== undefined && wipe.preTipEnd < wipe.start) {
-        tipStops.push({
-          offset: (wipe.preTipEnd - startEpoch) / duration,
-          tip: resolvedStartTip,
-        });
-      }
-    }
-    tipStops.push({
-      offset: (wipe.start - startEpoch) / duration,
-      tip: resolvedStartTip,
-    });
-    let previousEnd = wipe.start;
-    let progress = 0;
-    for (const segment of wipe.segments) {
-      const start = AmLyrics.clamp(segment.start, previousEnd, wipe.end);
-      const end = AmLyrics.clamp(segment.end, start, wipe.end);
-      if (start > previousEnd) {
-        tipStops.push({
-          offset: (start - startEpoch) / duration,
-          tip:
-            resolvedStartTip +
-            (resolvedEndTip - resolvedStartTip) * (progress / wipe.width),
-        });
-      }
-      progress += segment.width;
-      tipStops.push({
-        offset: (end - startEpoch) / duration,
-        tip:
-          resolvedStartTip +
-          (resolvedEndTip - resolvedStartTip) * (progress / wipe.width),
-      });
-      previousEnd = end;
-    }
-    if (totalEnd > wipe.end) {
-      if (wipe.tailStart !== undefined && wipe.tailStart > wipe.end) {
-        tipStops.push({
-          offset: (wipe.tailStart - startEpoch) / duration,
-          tip: resolvedEndTip,
-        });
-      }
-      tipStops.push({ offset: 1, tip: fullEndTip });
-    } else {
-      tipStops.push({ offset: 1, tip: fullEndTip });
-    }
-    const wordWipe = wipe;
-    wordWipe.epoch = startEpoch;
-    wordWipe.prepared = true;
-    wordWipe.settled = false;
-    wipe.words.forEach(wordElement => wordElement.classList.add('word-wiping'));
-    wipe.syllables.forEach(syllable => {
-      const target = syllable;
-      target.style.animation = 'none';
-    });
-    // Phase 1: Batch all DOM/class/style mutations across every fragment BEFORE
-    // calling element.animate(), avoiding N forced style flushes per word.
-    const toAnimate: Array<{
-      element: HTMLElement;
-      paintFrames: Array<Record<string, string | number>>;
-      options: Record<string, unknown>;
-      elapsed: number;
-      finalPosition: string;
-    }> = [];
-    for (const {
-      element,
-      width,
-      offset,
-      fontSize,
-      padding,
-    } of wipe.fragments) {
-      AmLyrics.applyWipeShape(element, wipe.count, wipe.cjk);
-      // Keep the edge and feather in the same units when the font size changes.
-      const wordWidthEm = wipe.width / fontSize;
-      element.style.setProperty('--word-wipe-width', `${wordWidthEm}em`);
-      if (!AmLyrics.supportsMaskedWipes) {
-        element.style.backgroundColor =
-          'var(--word-inactive-color, var(--lyplus-text-secondary))';
-        element.style.backgroundSize = `calc(${wordWidthEm}em + var(--wipe-gradient-width, 0.75em)) 100%`;
-      }
-      element.style.animation = 'none';
-      element.classList.remove('wipe-complete');
-      element.classList.add('shared-word-wipe');
-      element.classList.toggle('word-wipe-rtl', wipe.rtl);
-      element.classList.toggle(
-        'masked-word-wipe',
-        AmLyrics.supportsMaskedWipes,
-      );
-      if (AmLyrics.supportsMaskedWipes)
-        element.setAttribute('data-wipe-text', element.textContent || '');
-      const feather =
-        fontSize *
-        Number.parseFloat(
-          element.style.getPropertyValue('--wipe-gradient-width'),
-        );
-      // Hold invisible/fully lit fragments still. Insert exact crossing times
-      // so the shared edge keeps its original speed, softness and syllable stops.
-      const lower = offset - feather - padding;
-      const upper = offset + width + padding;
-      const positions = tipStops.map(stop => ({
-        offset: stop.offset,
-        edge: stop.tip - feather,
-      }));
-      const samples: typeof positions = [];
-      positions.forEach((stop, index) => {
-        const previous = positions[index - 1];
-        if (previous && stop.edge > previous.edge) {
-          for (const edge of [lower, upper]) {
-            if (edge > previous.edge && edge < stop.edge)
-              samples.push({
-                offset:
-                  previous.offset +
-                  ((edge - previous.edge) / (stop.edge - previous.edge)) *
-                    (stop.offset - previous.offset),
-                edge,
-              });
-          }
-        }
-        samples.push(stop);
-      });
-      const frames = samples.map(stop => {
-        const edge = AmLyrics.clamp(stop.edge, lower, upper);
-        const x = wipe.rtl
-          ? width + offset - edge - feather
-          : -offset - wipe.width + edge;
-        return {
-          offset: stop.offset,
-          backgroundPosition: `${x / fontSize}em 50%`,
-        };
-      });
-      const finalPosition = frames[frames.length - 1].backgroundPosition;
-      // Keep pending/delayed effects unlit. A fully lit fallback can show
-      // through before the native effect reaches its first painted frame.
-      const unlitPosition = wipe.rtl
-        ? `${(width + padding) / fontSize}em 50%`
-        : `${(-wipe.width - feather - padding) / fontSize}em 50%`;
-      AmLyrics.setWordWipePosition(element, unlitPosition);
-      if (time >= totalEnd && !restore) {
-        AmLyrics.setWordWipePosition(element, finalPosition);
-        element.classList.add('wipe-complete');
-        // eslint-disable-next-line no-continue
-        continue;
-      }
-      let first = 0;
-      let last = frames.length - 1;
-      while (
-        first < last &&
-        frames[first].backgroundPosition ===
-          frames[first + 1].backgroundPosition
-      )
-        first += 1;
-      while (
-        last > first &&
-        frames[last].backgroundPosition === frames[last - 1].backgroundPosition
-      )
-        last -= 1;
-      if (first === last) {
-        AmLyrics.setWordWipePosition(element, finalPosition);
-        element.classList.add('wipe-complete');
-        // eslint-disable-next-line no-continue
-        continue;
-      }
-      const from = frames[first].offset;
-      const range = frames[last].offset - from;
-      const localFrames =
-        range > 0
-          ? frames.slice(first, last + 1).map(frame => ({
-              ...frame,
-              offset: (frame.offset - from) / range,
-            }))
-          : frames;
-      const paintFrames: Array<Record<string, string | number>> =
-        AmLyrics.supportsMaskedWipes
-          ? localFrames.map(frame => ({
-              offset: frame.offset,
-              maskPosition: frame.backgroundPosition,
-              webkitMaskPosition: frame.backgroundPosition,
-            }))
-          : localFrames;
-      const options: Record<string, unknown> = {
-        delay: range > 0 ? from * duration : 0,
-        duration: range > 0 ? range * duration : duration,
-        easing: 'linear',
-        fill: 'forwards',
-        ...(AmLyrics.supportsMaskedWipes ? { pseudoElement: '::before' } : {}),
-      };
-      const elapsed = Math.min(
-        time - startEpoch,
-        range > 0 ? frames[last].offset * duration : duration,
-      );
-      toAnimate.push({
-        element,
-        paintFrames,
-        options,
-        elapsed,
-        finalPosition,
-      });
-    }
-
-    if (!toAnimate.length) {
-      wordWipe.settled = true;
-      return;
-    }
-
-    // Phase 2: Launch all fragment animations together (either deferred to the
-    // line-level batch queue or immediately after Phase 1 writes).
-    const launchAnimations = () => {
-      if (!wordWipe.prepared || wordWipe.animations.length) return;
-      const timelineTime = AmLyrics.getAnimationAnchorTime();
-      const hasTimeline = typeof timelineTime === 'number';
-      for (const {
-        element,
-        paintFrames,
-        options,
-        elapsed,
-        finalPosition,
-      } of toAnimate) {
-        const animation = element.animate(paintFrames, options);
-        animation.currentTime = elapsed;
-        // Anchor every fragment to one document frame. Pending play tasks can
-        // otherwise start early glyphs late, then jump when playback catches up.
-        if (hasTimeline) animation.startTime = timelineTime - elapsed;
-        AmLyrics.wipeClocks.set(animation, startEpoch);
-        wipe.animations.push(animation);
-        animation.onfinish = () => {
-          if (
-            !wordWipe.prepared ||
-            !wordWipe.animations.includes(animation) ||
-            animation.playState !== 'finished'
-          )
-            return;
-          AmLyrics.setWordWipePosition(element, finalPosition);
-          element.classList.add('wipe-complete');
-          animation.cancel();
-          wordWipe.settled = wordWipe.animations.every(
-            effect => effect.playState === 'idle',
-          );
-        };
-      }
-    };
-
-    if (pendingAnimateQueue) pendingAnimateQueue.push(launchAnimations);
-    else launchAnimations();
-  }
-
-  private static clearWordWipe(word: HTMLElement): void {
-    const wipe = AmLyrics.wordWipes.get(word);
-    if (!wipe || !wipe.prepared) return;
-    wipe.animations.forEach(animation => animation.cancel());
-    wipe.animations = [];
-    wipe.prepared = false;
-    wipe.settled = false;
-    wipe.words.forEach(wordElement =>
-      wordElement.classList.remove('word-wiping'),
-    );
-    wipe.fragments.forEach(({ element }) => {
-      element.classList.remove(
-        'shared-word-wipe',
-        'word-wipe-rtl',
-        'masked-word-wipe',
-        'wipe-complete',
-      );
-      element.removeAttribute('data-wipe-text');
-      element.style.removeProperty('--word-wipe-position');
-      element.style.removeProperty('background-color');
-      element.style.removeProperty('background-size');
-      element.style.removeProperty('background-position');
-      element.style.removeProperty('animation');
-    });
-  }
-
-  private static getWordElementForSyllable(
-    syllable: HTMLElement,
-  ): HTMLElement | undefined {
-    const target = syllable as any;
-    if (target._cachedWordElement === undefined) {
-      target._cachedWordElement =
-        syllable.closest<HTMLElement>('.lyrics-word') ?? null;
-    }
-    return (target._cachedWordElement as HTMLElement | null) ?? undefined;
-  }
-
-  private static getCachedCharSpans(element: HTMLElement): HTMLElement[] {
-    const cacheTarget = element as any;
-    if (!cacheTarget._cachedCharSpans) {
-      cacheTarget._cachedCharSpans = Array.from(
-        element.querySelectorAll('span.char'),
-      ) as HTMLElement[];
-    }
-    return cacheTarget._cachedCharSpans as HTMLElement[];
-  }
-
-  private static getCachedVirtualWordElements(
-    wordElement: HTMLElement | undefined,
-  ): HTMLElement[] {
-    if (!wordElement) return [];
-
-    const cacheTarget = wordElement as any;
-    if (cacheTarget._cachedVirtualWordElements) {
-      return cacheTarget._cachedVirtualWordElements as HTMLElement[];
-    }
-
-    const { virtualWordId } = wordElement.dataset;
-    let wordElements: HTMLElement[] = [wordElement];
-    const searchRoot =
-      wordElement.closest(
-        '.main-vocal-container, .background-vocal-container',
-      ) || wordElement.parentElement;
-    if (virtualWordId && searchRoot) {
-      wordElements = Array.from(
-        searchRoot.querySelectorAll('.lyrics-word'),
-      ).filter(
-        el => (el as HTMLElement).dataset.virtualWordId === virtualWordId,
-      ) as HTMLElement[];
-    }
-
-    wordElements.forEach(element => {
-      const target = element as any;
-      target._cachedVirtualWordElements = wordElements;
-    });
-
-    return wordElements;
-  }
-
-  private static getCachedVirtualWordCharSpans(
-    wordElement: HTMLElement | undefined,
-    fallbackCharSpans: HTMLElement[],
-  ): HTMLElement[] {
-    if (!wordElement) return fallbackCharSpans;
-
-    const cacheTarget = wordElement as any;
-    if (cacheTarget._cachedVirtualWordCharSpans) {
-      return cacheTarget._cachedVirtualWordCharSpans as HTMLElement[];
-    }
-
-    const wordElements = AmLyrics.getCachedVirtualWordElements(wordElement);
-    const charSpans = wordElements.flatMap(
-      word => Array.from(word.querySelectorAll('span.char')) as HTMLElement[],
-    );
-    const result = charSpans.length > 0 ? charSpans : fallbackCharSpans;
-
-    wordElements.forEach(element => {
-      const target = element as any;
-      target._cachedVirtualWordCharSpans = result;
-    });
-
-    return result;
-  }
-
   private static updateSyllableAnimation(
     syllable: HTMLElement,
     elapsedTimeMs = 0,
-    pendingAnimateQueue: Array<() => void> | undefined = undefined,
   ): void {
     if (syllable.classList.contains('highlight')) return;
 
-    if (
-      !syllable.classList.contains('transliteration') &&
-      !syllable.closest('.lyrics-gap')
-    ) {
-      const wipe = AmLyrics.getWordWipe(syllable);
-      if (wipe) {
-        AmLyrics.startWordWipe(
-          wipe,
-          Number(syllable.dataset.startTime) + elapsedTimeMs,
-          wipe.epoch,
-          false,
-          pendingAnimateQueue,
-        );
-        syllable.classList.remove('pre-highlight');
-        syllable.classList.add('highlight');
-        return;
-      }
-    }
-
     const { classList } = syllable;
-    const hadPreHighlight = classList.contains('pre-highlight');
-    const isRTL =
-      classList.contains('rtl-text') || classList.contains('wipe-rtl');
-    const charSpans = AmLyrics.getCachedCharSpans(syllable);
+    const isRTL = classList.contains('rtl-text');
+    const charSpans = Array.from(
+      syllable.querySelectorAll('span.char'),
+    ) as HTMLElement[];
+    const wordElement = syllable.parentElement?.parentElement; // syllable-wrap -> word
+    const allWordCharSpans = wordElement
+      ? (Array.from(wordElement.querySelectorAll('span.char')) as HTMLElement[])
+      : [];
+    const isGrowable = wordElement?.classList.contains('growable');
+    const isCharRise = wordElement?.classList.contains('char-rise');
     const isFirstSyllable =
       syllable.getAttribute('data-syllable-index') === '0';
     const isFirstInContainer = isFirstSyllable; // Simplified
@@ -8359,35 +5263,146 @@ export class AmLyrics extends LitElement {
     // Get duration from data attribute
     const syllableDurationMs =
       parseFloat(syllable.getAttribute('data-duration') || '0') || 300;
+    const wordDurationMs =
+      parseFloat(
+        syllable.getAttribute('data-word-duration') ||
+          syllable.getAttribute('data-duration') ||
+          '0',
+      ) || syllableDurationMs;
+
+    // Use a Map to collect animations like YouLyPlus
     const charAnimationsMap = new Map<HTMLElement, string>();
+    const styleUpdates: Array<{
+      element: HTMLElement;
+      property: string;
+      value: string;
+    }> = [];
+
+    // Step 1: Grow Pass
+    if (isGrowable && isFirstSyllable && allWordCharSpans.length > 0) {
+      const finalDuration = wordDurationMs;
+      const baseDelayPerChar = finalDuration * 0.09;
+      const growDurationMs = finalDuration * 1.5;
+
+      allWordCharSpans.forEach(span => {
+        const matrixScale = span.dataset.matrixScale || '1.1';
+        const charOffsetX = span.dataset.charOffsetX || '0';
+        const shadowIntensity = span.dataset.shadowIntensity || '0.6';
+        const translateYPeak = span.dataset.translateYPeak || '-2';
+
+        const syllableCharIndex = parseFloat(
+          span.dataset.syllableCharIndex || '0',
+        );
+        const growDelay = baseDelayPerChar * syllableCharIndex;
+
+        charAnimationsMap.set(
+          span,
+          `grow-dynamic ${growDurationMs}ms ease-in-out ${growDelay}ms forwards`,
+        );
+
+        styleUpdates.push({
+          element: span,
+          property: '--matrix-scale',
+          value: matrixScale,
+        });
+        styleUpdates.push({
+          element: span,
+          property: '--char-offset-x',
+          value: `${charOffsetX}px`,
+        });
+        styleUpdates.push({
+          element: span,
+          property: '--shadow-intensity',
+          value: shadowIntensity,
+        });
+        styleUpdates.push({
+          element: span,
+          property: '--translate-y-peak',
+          value: `${translateYPeak}px`,
+        });
+      });
+    }
+
+    if (isCharRise && isFirstSyllable && allWordCharSpans.length > 0) {
+      const finalDuration = Math.max(wordDurationMs, syllableDurationMs);
+      const baseDelayPerChar = finalDuration * 0.09;
+      const riseDurationMs = finalDuration * 1.5;
+
+      allWordCharSpans.forEach(span => {
+        const charIndex = parseFloat(span.dataset.syllableCharIndex || '0');
+        const riseDelay = baseDelayPerChar * charIndex;
+        charAnimationsMap.set(
+          span,
+          `rise-char ${riseDurationMs}ms ease-in-out ${riseDelay}ms forwards`,
+        );
+      });
+    }
+
+    // Step 2: Wipe Pass
     if (charSpans.length > 0) {
-      // Every glyph receives the same clock and moving edge. Only its fixed
-      // sampling offset differs. Keep explicit syllable timing for joined words.
-      AmLyrics.applyWipeShape(syllable, charSpans.length);
-      AmLyrics.ensureWordWipeGeometry(charSpans, charSpans.length);
-      const animation = `char-word-wipe ${syllableDurationMs}ms linear ${-elapsedTimeMs}ms both`;
-      charSpans.forEach(span => {
-        AmLyrics.applyWipeShape(span, charSpans.length);
-        charAnimationsMap.set(span, animation);
+      charSpans.forEach((span, charIndex) => {
+        const startPct = parseFloat(span.dataset.wipeStart || '0');
+        const durationPct = parseFloat(span.dataset.wipeDuration || '0');
+
+        const wipeDelay = syllableDurationMs * startPct - elapsedTimeMs;
+        const wipeDuration = syllableDurationMs * durationPct;
+
+        const useStartAnimation = isFirstInContainer && charIndex === 0;
+        let charWipeAnimation = 'wipe';
+        if (useStartAnimation) {
+          charWipeAnimation = isRTL ? 'start-wipe-rtl' : 'start-wipe';
+        } else {
+          charWipeAnimation = isRTL ? 'wipe-rtl' : 'wipe';
+        }
+
+        const existingAnimation =
+          charAnimationsMap.get(span) || span.style.animation || '';
+
+        const animationParts = [];
+
+        if (
+          existingAnimation &&
+          (existingAnimation.includes('grow-dynamic') ||
+            existingAnimation.includes('rise-char'))
+        ) {
+          animationParts.push(existingAnimation.split(',')[0].trim());
+        }
+        if (charIndex > 0) {
+          const arrivalTime =
+            (span.dataset.preWipeArrival
+              ? parseFloat(span.dataset.preWipeArrival)
+              : syllableDurationMs * startPct) - elapsedTimeMs;
+          const constantDuration = parseFloat(
+            span.dataset.preWipeDuration || '100',
+          );
+          const animDelay = arrivalTime - constantDuration;
+
+          if (constantDuration > 0) {
+            animationParts.push(
+              `pre-wipe-char ${constantDuration}ms linear ${animDelay}ms forwards`,
+            );
+          }
+        }
+
+        if (wipeDuration > 0) {
+          animationParts.push(
+            `${charWipeAnimation} ${wipeDuration}ms linear ${wipeDelay}ms forwards`,
+          );
+        }
+
+        if (animationParts.length > 0) {
+          charAnimationsMap.set(span, animationParts.join(', '));
+        }
       });
     } else {
       // Syllable-level wipe for regular (non-growable) words without chars
       const wipeRatio = parseFloat(
         syllable.getAttribute('data-wipe-ratio') || '1',
       );
-      const wipeCharCount = AmLyrics.getVisibleCharacterCount(syllable);
-      const wipeScale = AmLyrics.getLongWordWipeScale(wipeCharCount);
-      const nominalVisualDuration = syllableDurationMs * wipeRatio * wipeScale;
-      const visualDuration = Math.min(
-        syllableDurationMs,
-        nominalVisualDuration,
-      );
-      AmLyrics.applyWipeShape(syllable, wipeCharCount);
+      const visualDuration = syllableDurationMs * wipeRatio;
 
       let wipeAnimation = 'wipe';
-      if (hadPreHighlight) {
-        wipeAnimation = isRTL ? 'wipe-from-pre-rtl' : 'wipe-from-pre';
-      } else if (isFirstInContainer) {
+      if (isFirstInContainer) {
         wipeAnimation = isRTL ? 'start-wipe-rtl' : 'start-wipe';
       } else {
         wipeAnimation = isRTL ? 'wipe-rtl' : 'wipe';
@@ -8400,24 +5415,18 @@ export class AmLyrics extends LitElement {
       syllable.style.animation = `${currentWipeAnimation} ${visualDuration}ms ${isGap ? 'ease-out' : 'linear'} ${-elapsedTimeMs}ms forwards`;
     }
 
-    AmLyrics.getCachedVirtualWordElements(
-      AmLyrics.getWordElementForSyllable(syllable),
-    ).forEach(element => {
-      element.classList.add('word-wiping');
-      const target = element as any;
-      target._wordPreWipeKey = undefined;
-    });
-
+    // --- WRITE PHASE ---
     classList.remove('pre-highlight');
     classList.add('highlight');
-    charSpans.forEach(span => AmLyrics.clearPreWipeLead(span));
-
-    // Apply keyframe variables before assigning animation strings so the
-    // first painted frame never uses fallback transform values.
 
     for (const [span, animationString] of charAnimationsMap.entries()) {
-      span.style.removeProperty('background-color');
+      span.style.willChange = 'transform';
       span.style.animation = animationString;
+    }
+
+    // Apply style updates
+    for (const update of styleUpdates) {
+      update.element.style.setProperty(update.property, update.value);
     }
   }
 
@@ -8430,24 +5439,19 @@ export class AmLyrics extends LitElement {
     syllable.style.animation = '';
     syllable.style.removeProperty('--pre-wipe-duration');
     syllable.style.removeProperty('--pre-wipe-delay');
-    // Character containers stay transparent; only their glyphs paint the text.
+    // Force background to secondary and disable transition to prevent lingering white
     // eslint-disable-next-line no-param-reassign
     syllable.style.transition = 'none';
     // eslint-disable-next-line no-param-reassign
-    syllable.style.backgroundColor = syllable.classList.contains('has-chars')
-      ? 'transparent'
-      : 'var(--word-inactive-color, var(--lyplus-text-secondary))';
+    syllable.style.backgroundColor = 'var(--lyplus-text-secondary)';
 
     // Reset character animations — disable transition so finished chars don't slowly fade
     const charSpans = syllable.querySelectorAll('span.char');
     for (let i = 0; i < charSpans.length; i += 1) {
       const el = charSpans[i] as HTMLElement;
       el.style.animation = '';
-      AmLyrics.clearCharacterMotion(el);
       el.style.transition = 'none';
-      el.style.backgroundColor =
-        'var(--word-inactive-color, var(--lyplus-text-secondary))';
-      AmLyrics.clearPreWipeLead(el);
+      el.style.backgroundColor = 'var(--lyplus-text-secondary)';
     }
 
     // Immediately remove all state classes
@@ -8459,33 +5463,12 @@ export class AmLyrics extends LitElement {
     );
   }
 
-  private static resetWordAnimationState(
-    line: HTMLElement,
-    preserveNormalRise = false,
-  ): void {
-    const wordElements = line.querySelectorAll('.lyrics-word');
-    wordElements.forEach(wordElement => {
-      AmLyrics.clearWordWipe(wordElement as HTMLElement);
-      if (!preserveNormalRise)
-        AmLyrics.clearNormalWordMotion(wordElement as HTMLElement);
-      if (
-        !preserveNormalRise ||
-        wordElement.matches('.growable, .char-rise, .char-drag')
-      )
-        wordElement.classList.remove('word-started');
-      wordElement.classList.remove('word-wiping');
-      const target = wordElement as any;
-      target._wordPreWipeKey = undefined;
-    });
-  }
-
   /**
    * Reset all syllables in a line — batches deferred cleanup into a single rAF
    */
   private static resetSyllables(line: HTMLElement): void {
     if (!line) return;
     line.classList.remove('persist-highlight');
-    AmLyrics.resetWordAnimationState(line);
     // eslint-disable-next-line no-param-reassign
     (line as any)._cachedSyllableElements = null;
     const syllables = line.getElementsByClassName('lyrics-syllable');
@@ -8496,14 +5479,12 @@ export class AmLyrics extends LitElement {
     requestAnimationFrame(() => {
       for (let i = 0; i < syllables.length; i += 1) {
         const syllable = syllables[i] as HTMLElement;
-        if (!syllable.classList.contains('shared-word-wipe'))
-          syllable.style.removeProperty('background-color');
+        syllable.style.removeProperty('background-color');
         syllable.style.removeProperty('transition');
         const chars = syllable.querySelectorAll('span.char');
         for (let j = 0; j < chars.length; j += 1) {
           const el = chars[j] as HTMLElement;
-          if (!el.classList.contains('shared-word-wipe'))
-            el.style.removeProperty('background-color');
+          el.style.removeProperty('background-color');
           el.style.removeProperty('transition');
           el.style.removeProperty('will-change');
         }
@@ -8511,56 +5492,105 @@ export class AmLyrics extends LitElement {
     });
   }
 
-  /** Remove colour and stop character motion at its current pose. */
+  /**
+   * Gentle reset for normal playback: remove highlight/finished classes
+   * without forcing inline styles. Lets CSS transition fade syllables
+   * back to secondary colour smoothly.
+   */
   private static unfinishSyllables(line: HTMLElement): void {
     if (!line) return;
-    // Read every pose together before changing the character layers.
-    const cachedMotionSyllables = AmLyrics.motionSyllables.get(line);
-    if (!cachedMotionSyllables || cachedMotionSyllables.length > 0) {
-      const poses = Array.from(
-        line.querySelectorAll<HTMLElement>('.char.native-motion'),
-      ).flatMap(char => {
-        const entry = AmLyrics.characterAnimations.get(char);
-        const effect = entry?.animation.effect as KeyframeEffect | null;
-        const target = effect?.target;
-        if (!entry || entry.settled || !(target instanceof HTMLElement))
-          return [];
-        return [
-          { entry, target, transform: getComputedStyle(target).transform },
-        ];
-      });
-      for (const { entry, target, transform } of poses) {
-        target.style.transform = transform;
-        entry.settled = true;
-        entry.glowAnimation?.cancel();
-        entry.animation.cancel();
-      }
-    }
-
     line.classList.remove('persist-highlight');
-    AmLyrics.resetWordAnimationState(line, true);
-    const syllables: HTMLElement[] =
-      (line as any)._cachedSyllableElements ||
-      Array.from(line.getElementsByClassName('lyrics-syllable'));
+    const syllables = line.getElementsByClassName('lyrics-syllable');
     for (let i = 0; i < syllables.length; i += 1) {
-      const s = syllables[i];
+      const s = syllables[i] as HTMLElement;
       s.classList.remove('highlight', 'finished', 'pre-highlight', 'cleanup');
       s.style.animation = '';
       s.style.removeProperty('--pre-wipe-duration');
       s.style.removeProperty('--pre-wipe-delay');
       s.style.removeProperty('background-color');
       s.style.removeProperty('transition');
-      const chars = AmLyrics.getCachedCharSpans(s);
+      const chars = s.querySelectorAll('span.char');
       for (let j = 0; j < chars.length; j += 1) {
-        const el = chars[j];
+        const el = chars[j] as HTMLElement;
         el.style.animation = '';
-        el.parentElement?.removeAttribute('data-glow');
         el.style.removeProperty('will-change');
         el.style.removeProperty('background-color');
         el.style.removeProperty('transition');
         el.style.removeProperty('filter');
-        AmLyrics.clearPreWipeLead(el);
       }
+    }
+  }
+
+  private static finishSyllablesUpToTime(
+    line: HTMLElement,
+    currentTimeMs: number,
+  ): void {
+    if (!line) return;
+    let hasFinishedSyllable = false;
+
+    let syllables: HTMLElement[] = (line as any)._cachedSyllableElements;
+    if (!syllables) {
+      syllables = Array.from(
+        line.querySelectorAll('.lyrics-syllable'),
+      ) as HTMLElement[];
+      for (let i = 0; i < syllables.length; i += 1) {
+        const syllable = syllables[i];
+        (syllable as any)._cachedStartTime = parseFloat(
+          syllable.getAttribute('data-start-time') || '0',
+        );
+        (syllable as any)._cachedEndTime = parseFloat(
+          syllable.getAttribute('data-end-time') || '0',
+        );
+      }
+      // eslint-disable-next-line no-param-reassign
+      (line as any)._cachedSyllableElements = syllables;
+    }
+
+    for (let i = 0; i < syllables.length; i += 1) {
+      const syllable = syllables[i];
+      const startTime = (syllable as any)._cachedStartTime;
+      if (Number.isFinite(startTime) && currentTimeMs >= startTime) {
+        const { classList } = syllable;
+        if (!classList.contains('finished')) {
+          if (!classList.contains('highlight')) {
+            AmLyrics.updateSyllableAnimation(
+              syllable,
+              Math.max(0, currentTimeMs - startTime),
+            );
+          }
+          classList.add('finished');
+        }
+        hasFinishedSyllable = true;
+        classList.remove('highlight');
+        classList.remove('pre-highlight');
+        classList.add('cleanup');
+        syllable.style.animation = '';
+        syllable.style.removeProperty('--pre-wipe-duration');
+        syllable.style.removeProperty('--pre-wipe-delay');
+        const chars = syllable.querySelectorAll('span.char');
+        for (let ci = 0; ci < chars.length; ci += 1) {
+          const charEl = chars[ci] as HTMLElement;
+          const currentAnim = charEl.style.animation || '';
+          if (
+            currentAnim.includes('grow-dynamic') ||
+            currentAnim.includes('rise-char')
+          ) {
+            const parts = currentAnim.split(',').map(p => p.trim());
+            const transformAnim = parts.find(
+              p => p.includes('grow-dynamic') || p.includes('rise-char'),
+            );
+            charEl.style.animation = transformAnim || '';
+          } else {
+            charEl.style.animation = '';
+          }
+        }
+      }
+    }
+
+    if (hasFinishedSyllable) {
+      line.classList.add('persist-highlight');
+    } else {
+      line.classList.remove('persist-highlight');
     }
   }
 
@@ -8568,718 +5598,16 @@ export class AmLyrics extends LitElement {
    * Update syllables based on current time
    * Uses DOM caching and pre-highlight reset for smooth transitions
    */
-  private static motionWords = new WeakMap<
-    HTMLElement,
-    Array<{
-      element: HTMLElement;
-      start: number;
-      wipe?: WordWipe;
-      normal: boolean;
-      rise: number;
-    }>
-  >();
-
-  private static normalWordMotions = new WeakMap<
-    HTMLElement,
-    NormalWordMotion
-  >();
-
-  private static normalRiseClocks = new WeakMap<Animation, number>();
-
-  private static clearNormalWordMotion(word: HTMLElement): void {
-    const motion = AmLyrics.normalWordMotions.get(word);
-    if (!motion) return;
-    motion.animations.forEach(animation => animation.cancel());
-    AmLyrics.normalWordMotions.delete(word);
-    word.classList.remove('normal-word-motion');
-  }
-
-  private static getCachedMotionMetrics(element: HTMLElement): MotionMetrics {
-    const track = element.closest(
-      '.main-vocal-container, .background-vocal-container',
-    );
-    if (track) {
-      const cached = AmLyrics.trackMotionMetrics.get(track);
-      if (cached) return cached;
-      const metrics = getMotionMetrics(element);
-      AmLyrics.trackMotionMetrics.set(track, metrics);
-      return metrics;
-    }
-    return getMotionMetrics(element);
-  }
-
-  private static startNormalWordMotion(
-    motion: NormalWordMotion,
-    elapsed: number,
-    pendingAnimateQueue?: Array<() => void>,
-  ): void {
-    const normalMotion = motion;
-    const frames = getNormalWordFrames(motion.rise);
-    normalMotion.settled = false;
-    const launch = () => {
-      const timelineTime = AmLyrics.getAnimationAnchorTime();
-      const hasTimeline = typeof timelineTime === 'number';
-      normalMotion.animations = normalMotion.targets.map(target => {
-        const animation = target.animate(frames, {
-          duration: NORMAL_WORD_SPRING_DURATION_MS,
-          easing: 'linear',
-          fill: 'both',
-        });
-        animation.currentTime = elapsed;
-        if (hasTimeline) animation.startTime = timelineTime - elapsed;
-        AmLyrics.normalRiseClocks.set(animation, normalMotion.start);
-        return animation;
-      });
-      // The CSS holds the final lift, so finished effects need no compositor layer.
-      const last = normalMotion.animations[normalMotion.animations.length - 1];
-      last.onfinish = () => {
-        if (
-          normalMotion.animations[normalMotion.animations.length - 1] !== last
-        )
-          return;
-        normalMotion.animations.forEach(animation => animation.cancel());
-        normalMotion.animations = [];
-        normalMotion.settled = true;
-      };
-    };
-    if (pendingAnimateQueue) pendingAnimateQueue.push(launch);
-    else launch();
-  }
-
-  private static updateNormalWordMotion(
-    word: HTMLElement,
-    start: number,
-    time: number,
-    rise: number,
-    isSeek: boolean,
-    pendingAnimateQueue?: Array<() => void>,
-  ): void {
-    const elapsed = time - start;
-    if (elapsed < -WORD_WIPE_LOOKAHEAD_MS) {
-      AmLyrics.clearNormalWordMotion(word);
-      return;
-    }
-    let motion = AmLyrics.normalWordMotions.get(word);
-    if (!motion) {
-      // Inline words retain wrapping; their syllables share the same spring clock.
-      const targets = word.classList.contains('allow-break')
-        ? Array.from(
-            word.querySelectorAll<HTMLElement>(
-              '.lyrics-syllable.no-chars:not(.line-synced)',
-            ),
-          )
-        : [word];
-      if (!targets.length) return;
-      motion = {
-        targets,
-        animations: [],
-        start,
-        settled: false,
-        rise,
-      };
-      AmLyrics.normalWordMotions.set(word, motion);
-      word.classList.add('normal-word-motion');
-    }
-    if (motion.settled && elapsed >= NORMAL_WORD_SPRING_DURATION_MS - 200)
-      return;
-    if (elapsed >= NORMAL_WORD_SPRING_DURATION_MS) {
-      motion.animations.forEach(animation => animation.cancel());
-      motion.animations = [];
-      motion.settled = true;
-      return;
-    }
-    if (!motion.animations.length) {
-      AmLyrics.startNormalWordMotion(motion, elapsed, pendingAnimateQueue);
-    } else {
-      for (const animation of motion.animations) {
-        if (isSeek || elapsed - Number(animation.currentTime) > 200) {
-          animation.currentTime = elapsed;
-          if (animation.playState === 'finished') animation.play();
-        }
-      }
-    }
-  }
-
-  private static motionSyllables = new WeakMap<HTMLElement, HTMLElement[]>();
-
-  private static motionParameters = new WeakMap<
-    HTMLElement,
-    {
-      chars: HTMLElement[];
-      duration: number;
-      start: number;
-      cjk: boolean;
-      metrics: MotionMetrics;
-      glyphRelX?: number[];
-    }
-  >();
-
-  private static characterAnimations = new WeakMap<
-    HTMLElement,
-    {
-      animation: Animation;
-      start: number;
-      end: number;
-      key: object;
-      hasGlow: boolean;
-      glowEpoch: number;
-      glowAnimation?: Animation;
-      settled: boolean;
-      finalTransform: string;
-    }
-  >();
-
-  private static clearCharacterMotion(char: HTMLElement): void {
-    const entry = AmLyrics.characterAnimations.get(char);
-    if (!entry) return;
-    entry.animation.cancel();
-    entry.glowAnimation?.cancel();
-    const target = char.parentElement?.classList.contains('char-motion')
-      ? char.parentElement
-      : char;
-    if (entry.settled) target.style.removeProperty('transform');
-    AmLyrics.characterAnimations.delete(char);
-    char.classList.remove('native-motion');
-    target.removeAttribute('data-glow');
-  }
-
-  private static resumeCharacterMotion(
-    char: HTMLElement,
-    elapsed: number,
-  ): void {
-    const entry = AmLyrics.characterAnimations.get(char);
-    if (!entry?.settled) return;
-    const target = char.parentElement?.classList.contains('char-motion')
-      ? char.parentElement
-      : char;
-    target.style.removeProperty('transform');
-    entry.settled = false;
-    entry.animation.play();
-    entry.animation.currentTime = elapsed;
-    if (entry.hasGlow) {
-      if (entry.glowAnimation) {
-        target.setAttribute('data-glow', '');
-        entry.glowAnimation.play();
-        entry.glowAnimation.currentTime = elapsed;
-      } else {
-        target.style.setProperty('--char-glow-delay', `${-elapsed}ms`);
-        target.setAttribute('data-glow', 'css');
-      }
-      entry.glowEpoch = elapsed;
-    }
-  }
-
-  private static ensureCharacterMotionParameters(line: HTMLElement): Array<{
-    chars: HTMLElement[];
-    duration: number;
-    start: number;
-    cjk: boolean;
-    metrics: MotionMetrics;
-    glyphRelX?: number[];
-  }> {
-    let syllables = AmLyrics.motionSyllables.get(line);
-    if (!syllables) {
-      const seen = new Set<HTMLElement>();
-      syllables = Array.from(
-        line.querySelectorAll<HTMLElement>('.lyrics-syllable.has-chars'),
-      ).filter(syllable => {
-        const track = syllable.closest(
-          '[data-bg-suspended], [data-bg-carried]',
-        );
-        if (track && track !== line) return false;
-        const word = AmLyrics.getWordElementForSyllable(syllable);
-        // CJK has no reliable whitespace word boundaries. Keep each timed
-        // segment's clock; only non-CJK split words share a motion clock.
-        const key = word?.classList.contains('char-rise')
-          ? syllable
-          : AmLyrics.getCachedVirtualWordElements(word)[0] || syllable;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-      AmLyrics.motionSyllables.set(line, syllables);
-    }
-    if (!syllables.length) return [];
-    const result: Array<{
-      chars: HTMLElement[];
-      duration: number;
-      start: number;
-      cjk: boolean;
-      metrics: MotionMetrics;
-      glyphRelX?: number[];
-    }> = [];
-    for (let i = 0; i < syllables.length; i += 1) {
-      const syllable = syllables[i];
-      let parameters = AmLyrics.motionParameters.get(syllable);
-      if (!parameters) {
-        const word = AmLyrics.getWordElementForSyllable(syllable);
-        const cjk = word?.classList.contains('char-rise') ?? false;
-        const localChars = AmLyrics.getCachedCharSpans(syllable);
-        const chars = cjk
-          ? localChars
-          : AmLyrics.getCachedVirtualWordCharSpans(word, localChars);
-        const start = Number(
-          cjk
-            ? syllable.dataset.startTime
-            : (word?.dataset.virtualWordStart ?? syllable.dataset.startTime),
-        );
-        const end = Number(
-          cjk
-            ? syllable.dataset.endTime
-            : (word?.dataset.virtualWordEnd ?? syllable.dataset.endTime),
-        );
-        const duration = Math.max(0.001, (end - start) / 1000);
-        let glyphRelX: number[] | undefined;
-        if (!cjk && duration > 1 && chars.length > 0) {
-          let minLeft = Infinity;
-          let maxRight = -Infinity;
-          const mids = chars.map(char => {
-            const target = char.parentElement?.classList.contains('char-motion')
-              ? char.parentElement
-              : char;
-            const left = target.offsetLeft;
-            const width = target.offsetWidth;
-            if (left < minLeft) minLeft = left;
-            if (left + width > maxRight) maxRight = left + width;
-            return left + width * 0.5;
-          });
-          if (maxRight > minLeft) {
-            const wordMid = (minLeft + maxRight) * 0.5;
-            glyphRelX = mids.map(mid => mid - wordMid);
-          }
-        }
-        parameters = {
-          chars,
-          duration,
-          start,
-          cjk,
-          metrics: AmLyrics.getCachedMotionMetrics(syllable),
-          glyphRelX,
-        };
-        AmLyrics.motionParameters.set(syllable, parameters);
-      }
-      result.push(parameters);
-    }
-    return result;
-  }
-
-  private static updateCharacterMotion(
-    line: HTMLElement,
-    timeMs: number,
-    isSeek: boolean,
-    pendingAnimateQueue?: Array<() => void>,
-    precomputedParameters?: Array<{
-      chars: HTMLElement[];
-      duration: number;
-      start: number;
-      cjk: boolean;
-      metrics: MotionMetrics;
-      glyphRelX?: number[];
-    }>,
-  ): void {
-    // Timing VM RVA 0x34722d0, emphasis VM 0x34723b0; CJK rise spring
-    // mass 1, stiffness 14, damping 7 in 0x2f4e46 / 0x2f510b.
-    const motionParameters =
-      precomputedParameters ?? AmLyrics.ensureCharacterMotionParameters(line);
-    if (!motionParameters.length) return;
-    // Phase 1: Batch all DOM/attribute/class/style writes BEFORE calling
-    // motionTarget.animate() so style recalc runs once instead of per glyph.
-    const toAnimate: Array<{
-      char: HTMLElement;
-      motionTarget: HTMLElement;
-      duration: number;
-      frames: ReturnType<typeof getCharacterFrames>;
-      spanDurationMs: number;
-      glowSpanDurationMs: number;
-      startDelay: number;
-      elapsed: number;
-      start: number;
-      end: number;
-      key: object;
-      glow: number;
-    }> = [];
-    for (let pIdx = 0; pIdx < motionParameters.length; pIdx += 1) {
-      const parameters = motionParameters[pIdx];
-      const { chars, duration, start, cjk, metrics, glyphRelX } = parameters;
-      const count = chars.length;
-      // eslint-disable-next-line no-continue
-      if (!count) continue;
-      const elapsed = timeMs - start;
-      const staggerMs = ((duration * 1000) / count) * 0.4;
-      const delayMs = cjk
-        ? Math.min(staggerMs, 50, 200 / count)
-        : Math.min(staggerMs, 300);
-      const hold = (2 * duration) / count;
-      const response = cjk
-        ? Math.min(2.0, duration)
-        : Math.min(2.2, duration * 1.2);
-      const baseFactor = Math.max(0, Math.min(duration * 0.9, 1));
-      // Atenuación extra para palabras muy breves: evitan que se vean exageradas
-      const briefAttenuation = cjk
-        ? 1
-        : Math.max(0.25, Math.min(duration / 0.5, 1));
-      const emphasis = cjk ? 0 : 0.8 * baseFactor * briefAttenuation;
-      const glow = cjk ? 0 : 0.35 * baseFactor * briefAttenuation;
-      const spanDuration = Math.max(hold + response * 2, cjk ? 3 : 0);
-      const spanDurationMs = spanDuration * 1000;
-      const glowSpanDurationMs = glow
-        ? Math.max(duration + response * 2, duration + 1.5 * 1.5) * 1000
-        : 0;
-      for (let index = 0; index < count; index += 1) {
-        const char = chars[index];
-        const startDelay = (index + 1) * delayMs;
-        // Schedule before the stagger starts so host timestamp updates cannot
-        // delay its first frames. Backward fill holds the waiting glyph at identity.
-        if (elapsed < -WORD_WIPE_LOOKAHEAD_MS) {
-          AmLyrics.clearCharacterMotion(char);
-          // eslint-disable-next-line no-continue
-          continue;
-        }
-        const end = Math.max(spanDurationMs + startDelay, glowSpanDurationMs);
-        const key = parameters;
-        const entry = AmLyrics.characterAnimations.get(char);
-        if (!entry || entry.key !== key) {
-          AmLyrics.clearCharacterMotion(char);
-          const frames = getCharacterFrames(
-            duration,
-            count,
-            index,
-            cjk,
-            metrics,
-            glyphRelX?.[index],
-          );
-          char.classList.add('native-motion');
-          // Transform a separate wrapper. WebKit can expose rectangular clip
-          // edges when the gradient-clipped glyph itself is transformed.
-          const motionTarget = char.parentElement?.classList.contains(
-            'char-motion',
-          )
-            ? char.parentElement
-            : char;
-          if (glow) {
-            motionTarget.setAttribute('data-glyph', char.textContent || '');
-            if (AmLyrics.supportsMaskedWipes) {
-              motionTarget.setAttribute('data-glow', '');
-            } else {
-              motionTarget.style.setProperty('--char-glow-max', `${glow}`);
-              motionTarget.style.setProperty(
-                '--char-glow-duration',
-                `${glowSpanDurationMs}ms`,
-              );
-              motionTarget.style.setProperty(
-                '--char-glow-delay',
-                `${-elapsed}ms`,
-              );
-              motionTarget.setAttribute('data-glow', 'css');
-            }
-          }
-          toAnimate.push({
-            char,
-            motionTarget,
-            duration,
-            frames,
-            spanDurationMs,
-            glowSpanDurationMs,
-            startDelay,
-            elapsed,
-            start,
-            end,
-            key,
-            glow,
-          });
-        } else if (entry.settled) {
-          // A completed rise reopens when seeking or re-entering before its start.
-          if ((isSeek || elapsed < 0) && elapsed < entry.end)
-            AmLyrics.resumeCharacterMotion(char, elapsed);
-        } else if (
-          isSeek ||
-          (elapsed < entry.end &&
-            Math.min(elapsed, entry.end) - Number(entry.animation.currentTime) >
-              200)
-        ) {
-          // Late forward ticks can catch the effect up, but must not shrink a
-          // glyph by rewinding a rise that has already begun on the browser clock.
-          const clampedElapsed = Math.min(elapsed, entry.end);
-          entry.animation.currentTime = clampedElapsed;
-          if (entry.glowAnimation) {
-            entry.glowAnimation.currentTime = clampedElapsed;
-            if (
-              elapsed < entry.end &&
-              entry.glowAnimation.playState === 'finished'
-            )
-              entry.glowAnimation.play();
-          } else if (glow && !AmLyrics.supportsMaskedWipes) {
-            const glowLayer = char.parentElement?.classList.contains(
-              'char-motion',
-            )
-              ? char.parentElement
-              : char;
-            for (const effect of glowLayer.getAnimations({ subtree: true })) {
-              if (
-                'animationName' in effect &&
-                effect.animationName === 'char-glow'
-              ) {
-                effect.currentTime = elapsed - entry.glowEpoch;
-                if (elapsed < entry.end) effect.play();
-              }
-            }
-          }
-          if (elapsed < entry.end && entry.animation.playState === 'finished')
-            entry.animation.play();
-        }
-      }
-    }
-
-    if (!toAnimate.length) return;
-
-    // Phase 2: Launch all new character motion (and WAAPI glow) animations together.
-    const launchAnimations = () => {
-      const timelineTime = AmLyrics.getAnimationAnchorTime();
-      const hasTimeline = typeof timelineTime === 'number';
-      for (const item of toAnimate) {
-        const {
-          char,
-          motionTarget,
-          duration,
-          frames,
-          spanDurationMs,
-          glowSpanDurationMs,
-          startDelay,
-          elapsed,
-          start,
-          end,
-          key,
-          glow,
-        } = item;
-        const animation = motionTarget.animate(frames, {
-          duration: spanDurationMs,
-          delay: startDelay,
-          fill: 'both',
-          easing: 'linear',
-        });
-        const clampedElapsed = Math.min(elapsed, end);
-        if (hasTimeline) animation.startTime = timelineTime - clampedElapsed;
-        else animation.currentTime = clampedElapsed;
-        let glowAnimation: Animation | undefined;
-        if (glow && AmLyrics.supportsMaskedWipes) {
-          const glowClamped = Math.min(elapsed, glowSpanDurationMs);
-          glowAnimation = motionTarget.animate(
-            createWordGlowFrames(duration, duration, glow),
-            {
-              duration: glowSpanDurationMs,
-              delay: 0,
-              fill: 'both',
-              easing: 'linear',
-              pseudoElement: '::after',
-            },
-          );
-          if (hasTimeline) glowAnimation.startTime = timelineTime - glowClamped;
-          else glowAnimation.currentTime = glowClamped;
-        }
-        const motion = {
-          animation,
-          start,
-          end,
-          key,
-          hasGlow: Boolean(glow),
-          glowEpoch: elapsed,
-          glowAnimation,
-          settled: false,
-          finalTransform: frames[frames.length - 1].transform,
-        };
-        AmLyrics.characterAnimations.set(char, motion);
-        if (glowAnimation) {
-          glowAnimation.onfinish = () => {
-            if (
-              AmLyrics.characterAnimations.get(char) !== motion ||
-              glowAnimation?.playState !== 'finished'
-            )
-              return;
-            motionTarget.removeAttribute('data-glow');
-            glowAnimation.cancel();
-          };
-        }
-        animation.onfinish = () => {
-          if (
-            AmLyrics.characterAnimations.get(char) !== motion ||
-            animation.playState !== 'finished'
-          )
-            return;
-          motionTarget.style.transform = motion.finalTransform;
-          motion.settled = true;
-          if (
-            !glowAnimation ||
-            glowAnimation.playState === 'finished' ||
-            glowAnimation.playState === 'idle'
-          ) {
-            motionTarget.removeAttribute('data-glow');
-            glowAnimation?.cancel();
-          }
-          animation.cancel();
-        };
-      }
-    };
-
-    if (pendingAnimateQueue) pendingAnimateQueue.push(launchAnimations);
-    else launchAnimations();
-  }
-
-  private static seekLineWipes(line: HTMLElement, time: number): void {
-    for (const word of AmLyrics.motionWords.get(line) || []) {
-      if (
-        word.wipe &&
-        time < word.wipe.visualEnd &&
-        (word.wipe.settled ||
-          word.wipe.animations.some(
-            animation => animation.playState === 'idle',
-          ))
-      )
-        AmLyrics.startWordWipe(word.wipe, time, word.wipe.epoch, true);
-    }
-    line.getAnimations({ subtree: true }).forEach(animation => {
-      const epoch = AmLyrics.wipeClocks.get(animation);
-      if (epoch !== undefined) {
-        const timeline = animation;
-        const end = Number(animation.effect?.getComputedTiming().endTime);
-        const elapsed = time - epoch;
-        timeline.currentTime = Math.min(elapsed, end);
-        if (elapsed < end && animation.playState !== 'running') {
-          animation.play();
-          timeline.currentTime = elapsed;
-        }
-        return;
-      }
-      if (
-        !('animationName' in animation) ||
-        !String(animation.animationName).includes('wipe')
-      )
-        return;
-      const effect = animation.effect as KeyframeEffect;
-      const syllable = (effect.target as HTMLElement)?.closest<HTMLElement>(
-        '.lyrics-syllable',
-      );
-      if (!syllable) return;
-      const elapsed =
-        time -
-        Number(syllable.dataset.startTime) +
-        Number(effect.getTiming().delay);
-      const end = Number(effect.getComputedTiming().endTime);
-      const timeline = animation;
-      timeline.currentTime = Math.min(elapsed, end);
-      if (elapsed < end && animation.playState !== 'running') {
-        animation.play();
-        timeline.currentTime = elapsed;
-      }
-    });
-  }
-
   private static updateSyllablesForLine(
     line: HTMLElement,
     currentTimeMs: number,
-    reduceMotion = false,
-    isSeek = false,
   ): void {
-    // Phase 0: Complete ALL geometry / computed-style reads (word wipes +
-    // motion metrics for both normal words and character-rise syllables) BEFORE
-    // any class or inline-style mutation triggers a forced style flush.
-    let words = AmLyrics.motionWords.get(line);
-    if (!words) {
-      words = Array.from(
-        line.querySelectorAll<HTMLElement>(
-          '.lyrics-word[data-virtual-word-start]',
-        ),
-      )
-        .filter(element => {
-          const track = element.closest(
-            '[data-bg-suspended], [data-bg-carried]',
-          );
-          return !track || track === line;
-        })
-        .map(element => {
-          const syllable =
-            element.querySelector<HTMLElement>('.lyrics-syllable');
-          const normal = Boolean(
-            syllable &&
-              !syllable.matches('.has-chars, .line-synced') &&
-              !element.matches('.growable, .char-rise, .char-drag'),
-          );
-          return {
-            element,
-            start: Number(element.dataset.virtualWordStart),
-            wipe: syllable ? AmLyrics.getWordWipe(syllable) : undefined,
-            normal,
-            // Read metrics together, before any word changes its paint classes.
-            rise: normal ? AmLyrics.getCachedMotionMetrics(element).rise : 0,
-          };
-        });
-      AmLyrics.linkContinuousWordWipes(words);
-      AmLyrics.motionWords.set(line, words);
-    }
-    const charMotionParameters = !reduceMotion
-      ? AmLyrics.ensureCharacterMotionParameters(line)
-      : [];
-
-    // Phase 1: Batch all DOM/class/style mutations; defer element.animate()
-    // calls into pendingAnimateQueue so the browser flushes styles once.
-    const pendingAnimateQueue: Array<() => void> = [];
-
-    for (let i = 0; i < words.length; i += 1) {
-      const { element, start, wipe, normal, rise } = words[i];
-      const started = currentTimeMs >= start;
-      if (element.classList.contains('word-started') !== started)
-        element.classList.toggle('word-started', started);
-      if (
-        normal &&
-        !reduceMotion &&
-        (isSeek ||
-          !started ||
-          !AmLyrics.normalWordMotions.get(element)?.settled)
-      ) {
-        AmLyrics.updateNormalWordMotion(
-          element,
-          start,
-          currentTimeMs,
-          rise,
-          isSeek,
-          pendingAnimateQueue,
-        );
-      }
-      // Native delays preserve the opening frames between sparse player ticks.
-      // Only prepare the nearby words, keeping long lines cheap to animate.
-      if (
-        wipe &&
-        !wipe.prepared &&
-        !wipe.settled &&
-        currentTimeMs >= wipe.epoch - WORD_WIPE_LOOKAHEAD_MS
-      ) {
-        AmLyrics.startWordWipe(
-          wipe,
-          currentTimeMs,
-          wipe.epoch,
-          false,
-          pendingAnimateQueue,
-        );
-      }
-    }
-    if (!reduceMotion && charMotionParameters.length)
-      AmLyrics.updateCharacterMotion(
-        line,
-        currentTimeMs,
-        isSeek,
-        pendingAnimateQueue,
-        charMotionParameters,
-      );
     // DOM cache: avoid querySelectorAll on every frame
     let syllables: HTMLElement[] = (line as any)._cachedSyllableElements;
     if (!syllables) {
       syllables = Array.from(
-        line.querySelectorAll<HTMLElement>('.lyrics-syllable'),
-      ).filter(syllable => {
-        const track = syllable.closest(
-          '[data-bg-suspended], [data-bg-carried]',
-        );
-        return !track || track === line;
-      });
+        line.querySelectorAll('.lyrics-syllable'),
+      ) as HTMLElement[];
       for (let i = 0; i < syllables.length; i += 1) {
         const syllable = syllables[i];
         (syllable as any)._cachedStartTime = parseFloat(
@@ -9309,82 +5637,171 @@ export class AmLyrics extends LitElement {
         if (!(currentTimeMs < startTime - 1000 && !hasActiveState)) {
           let preHighlightReset = false;
 
-          // Before the syllable starts, pre-highlight only belongs beside a
-          // previous active word. Once the syllable starts, updateSyllableAnimation
-          // consumes the class so the actual wipe can continue from the pre-wipe
-          // pose instead of restarting from the beginning.
-          if (hasPreHighlight && currentTimeMs < startTime) {
-            const prevSyllable = AmLyrics.getPreviousNonTransliterationSyllable(
-              syllables,
-              i,
-            );
-            const previousCarriesHighlight =
-              prevSyllable?.classList.contains('highlight') ||
-              prevSyllable?.classList.contains('finished');
-            const preview = AmLyrics.getWordWipe(syllable);
-            if (
-              !previousCarriesHighlight ||
-              (preview && currentTimeMs < preview.epoch)
-            ) {
-              AmLyrics.clearPreHighlight(syllable);
+          // Pre-highlight reset logic
+          if (hasPreHighlight && i > 0) {
+            const prevSyllable = syllables[i - 1];
+            if (!prevSyllable.classList.contains('highlight')) {
+              classList.remove('pre-highlight');
+              syllable.style.removeProperty('--pre-wipe-duration');
+              syllable.style.removeProperty('--pre-wipe-delay');
+              syllable.style.animation = '';
               preHighlightReset = true;
             }
           }
 
           if (!preHighlightReset) {
-            const isFinishedAtTime =
-              endTime > startTime
-                ? currentTimeMs >= endTime
-                : currentTimeMs > endTime;
-            if (!isSeek && hasFinished && isFinishedAtTime) {
-              // eslint-disable-next-line no-continue
-              continue;
-            }
-            if (isFinishedAtTime) {
+            if (currentTimeMs >= startTime && currentTimeMs <= endTime) {
+              // Currently active
+              if (!hasHighlight) {
+                AmLyrics.updateSyllableAnimation(
+                  syllable,
+                  currentTimeMs - startTime,
+                );
+              }
+              if (hasFinished) {
+                classList.remove('finished');
+              }
+            } else if (currentTimeMs > endTime) {
               // Finished
               if (!hasFinished) {
                 if (!hasHighlight) {
                   AmLyrics.updateSyllableAnimation(
                     syllable,
                     currentTimeMs - startTime,
-                    pendingAnimateQueue,
                   );
                 }
                 classList.add('finished');
-                // The shared edge owns the fill, including joined syllables.
-                // Keep its dim base underneath as individual segments finish.
-              }
-            } else if (currentTimeMs >= startTime) {
-              // Currently active
-              if (!hasHighlight) {
-                AmLyrics.updateSyllableAnimation(
-                  syllable,
-                  currentTimeMs - startTime,
-                  pendingAnimateQueue,
-                );
-              }
-              if (hasFinished) {
-                classList.remove('finished');
+                // Keep the completed wipe state until user scroll resets it.
               }
             } else if (hasHighlight || hasFinished) {
               // Not yet started
-              const wipe = AmLyrics.getWordWipe(syllable);
-              if (wipe && currentTimeMs >= wipe.start) {
-                classList.remove('highlight', 'finished', 'cleanup');
-              } else {
-                const word = AmLyrics.getWordElementForSyllable(syllable);
-                if (word) AmLyrics.clearWordWipe(word);
-                AmLyrics.resetSyllable(syllable);
-              }
+              AmLyrics.resetSyllable(syllable);
             }
           }
         }
       }
     }
+  }
 
-    // Phase 2: Launch all queued WAAPI animations together after all DOM writes.
-    for (let i = 0; i < pendingAnimateQueue.length; i += 1) {
-      pendingAnimateQueue[i]();
+  private animateProgress() {
+    const now = performance.now();
+    let running = false;
+
+    if (!this.lyrics || this.activeLineIndices.length === 0) {
+      if (this.animationFrameId) {
+        cancelAnimationFrame(this.animationFrameId);
+        this.animationFrameId = undefined;
+      }
+      return;
+    }
+
+    // Process each active line
+    for (const lineIndex of this.activeLineIndices) {
+      const line = this.lyrics[lineIndex];
+      const mainWordAnimation = this.mainWordAnimations.get(lineIndex);
+
+      // Main text animation
+      if (mainWordAnimation && mainWordAnimation.duration > 0) {
+        const elapsed = now - mainWordAnimation.startTime;
+        if (elapsed >= 0) {
+          const progress = Math.min(1, elapsed / mainWordAnimation.duration);
+          this.mainWordProgress.set(lineIndex, progress);
+
+          if (progress < 1) {
+            running = true;
+          } else {
+            // Word animation finished. Look for the next word in the same line.
+            const currentMainWordIndex =
+              this.activeMainWordIndices.get(lineIndex) ?? -1;
+            const nextWordIndex = currentMainWordIndex + 1;
+            if (
+              currentMainWordIndex !== -1 &&
+              nextWordIndex < line.text.length
+            ) {
+              const currentWord = line.text[currentMainWordIndex];
+              const nextWord = line.text[nextWordIndex];
+
+              this.activeMainWordIndices.set(lineIndex, nextWordIndex);
+              const gap = nextWord.timestamp - currentWord.endtime;
+              const nextWordDuration = nextWord.endtime - nextWord.timestamp;
+
+              this.mainWordAnimations.set(lineIndex, {
+                startTime: performance.now() + gap,
+                duration: nextWordDuration,
+              });
+              running = true;
+            } else {
+              this.mainWordAnimations.set(lineIndex, {
+                startTime: 0,
+                duration: 0,
+              });
+            }
+          }
+        } else {
+          // Waiting in a gap
+          this.mainWordProgress.set(lineIndex, 0);
+          running = true;
+        }
+      }
+
+      // Background text animation
+      const backgroundWordAnimation =
+        this.backgroundWordAnimations.get(lineIndex);
+      if (backgroundWordAnimation && backgroundWordAnimation.duration > 0) {
+        const elapsed = now - backgroundWordAnimation.startTime;
+        if (elapsed >= 0) {
+          const progress = Math.min(
+            1,
+            elapsed / backgroundWordAnimation.duration,
+          );
+          this.backgroundWordProgress.set(lineIndex, progress);
+
+          if (progress < 1) {
+            running = true;
+          } else {
+            // Word animation finished. Look for the next word in the same line.
+            const currentBackgroundWordIndex =
+              this.activeBackgroundWordIndices.get(lineIndex) ?? -1;
+            if (
+              line.backgroundText &&
+              currentBackgroundWordIndex !== -1 &&
+              currentBackgroundWordIndex < line.backgroundText.length - 1
+            ) {
+              const nextWordIndex = currentBackgroundWordIndex + 1;
+              const currentWord =
+                line.backgroundText[currentBackgroundWordIndex];
+              const nextWord = line.backgroundText[nextWordIndex];
+
+              this.activeBackgroundWordIndices.set(lineIndex, nextWordIndex);
+              const gap = nextWord.timestamp - currentWord.endtime;
+              const nextWordDuration = nextWord.endtime - nextWord.timestamp;
+
+              this.backgroundWordAnimations.set(lineIndex, {
+                startTime: performance.now() + gap,
+                duration: nextWordDuration,
+              });
+              running = true;
+            } else {
+              this.backgroundWordAnimations.set(lineIndex, {
+                startTime: 0,
+                duration: 0,
+              });
+            }
+          }
+        } else {
+          // Waiting in a gap
+          this.backgroundWordProgress.set(lineIndex, 0);
+          running = true;
+        }
+      }
+    }
+
+    if (running) {
+      this.animationFrameId = requestAnimationFrame(this._boundAnimateProgress);
+    } else if (this.animationFrameId) {
+      // Stop animation if no words are running
+      cancelAnimationFrame(this.animationFrameId);
+      this.animationFrameId = undefined;
     }
   }
 
@@ -9411,33 +5828,6 @@ export class AmLyrics extends LitElement {
     }
 
     return lrc;
-  }
-
-  private generatePlain(): string {
-    if (!this.lyrics) return '';
-    return this.lyrics
-      .flatMap(line => {
-        const main = line.text
-          .map(syllable => syllable.text)
-          .join('')
-          .trim();
-        const backing = (line.backgroundText || [])
-          .map(syllable => syllable.text)
-          .join('')
-          .trim();
-        // eslint-disable-next-line no-nested-ternary
-        const background = backing
-          ? backing.startsWith('(') && backing.endsWith(')')
-            ? backing
-            : `(${backing})`
-          : '';
-        return (
-          AmLyrics.getBackgroundTextPlacement(line) === 'before'
-            ? [background, main]
-            : [main, background]
-        ).filter(Boolean);
-      })
-      .join('\n');
   }
 
   private generateTTML(): string {
@@ -9521,37 +5911,22 @@ export class AmLyrics extends LitElement {
     return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}.${pad(milliseconds, 3)}`;
   }
 
-  private isSpicyLyricsSource(): boolean {
-    return Boolean(
-      this.lyricsSource?.trim().toLowerCase().startsWith('spicy lyrics'),
-    );
-  }
-
   private downloadLyrics() {
-    if (!this.lyrics || this.lyrics.length === 0 || this.isSpicyLyricsSource())
-      return;
+    if (!this.lyrics || this.lyrics.length === 0) return;
 
     // Determine format: TTML if ANY line is word-synced, else LRC
     const isWordSynced = this.lyrics.some(l => l.isWordSynced !== false);
 
     let content = '';
-    let extension: 'auto' | 'lrc' | 'ttml' | 'plain' | 'txt' =
-      this.downloadFormat;
+    let extension = this.downloadFormat;
     if (extension === 'auto') {
       extension = isWordSynced ? 'ttml' : 'lrc';
     }
     let mimeType = '';
 
     if (extension === 'ttml') {
-      const source = this.availableSources[this.currentSourceIndex];
-      content =
-        (source?.source === this.lyricsSource && source.originalTTML) ||
-        this.generateTTML();
+      content = this.generateTTML();
       mimeType = 'application/xml';
-    } else if (extension === 'plain') {
-      content = this.generatePlain();
-      extension = 'txt';
-      mimeType = 'text/plain;charset=utf-8';
     } else {
       content = this.generateLRC();
       mimeType = 'text/plain';
@@ -9575,438 +5950,6 @@ export class AmLyrics extends LitElement {
     URL.revokeObjectURL(url);
   }
 
-  private renderSourceDetails() {
-    const source = this.availableSources[this.currentSourceIndex];
-    if (!source) return nothing;
-    if (source.byModel)
-      return html`<span class="source-badge model-generated"
-        ><svg
-          xmlns="http://www.w3.org/2000/svg"
-          width="24"
-          height="24"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          class="lucide lucide-sparkles preview-icon"
-        >
-          <path
-            d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"
-          />
-          <path d="M20 2v4" />
-          <path d="M22 4h-4" />
-          <circle cx="4" cy="20" r="2" /></svg
-        >Model-generated</span
-      >`;
-    if (!source.source.startsWith('Unison')) return nothing;
-    const author = source.contributors?.[0];
-    return html`
-      ${author
-        ? html`<span class="source-badge unison-author"
-            >by
-            <a
-              href=${author.url || nothing}
-              target="_blank"
-              rel="noopener noreferrer"
-              >${author.username}</a
-            ></span
-          >`
-        : nothing}
-      ${source.confidence
-        ? html`<span
-            class="source-badge unison-confidence"
-            title="Unison community confidence"
-            >${source.confidence} confidence</span
-          >`
-        : nothing}
-    `;
-  }
-
-  private renderContributors() {
-    if (this.lyricsSource?.startsWith('Unison')) return nothing;
-    const people = this.availableSources[this.currentSourceIndex]?.contributors;
-    if (!people?.length) return nothing;
-    const portrait = (person: LyricsContributor) => html`
-      <span aria-hidden="true"
-        >${AmLyrics.segmentGraphemes(person.username)[0] || ''}</span
-      >
-      ${person.avatar
-        ? html`<img
-            src=${person.avatar}
-            alt=""
-            width="32"
-            height="32"
-            loading="lazy"
-            decoding="async"
-            @error=${(event: Event) => {
-              const image = event.currentTarget as HTMLImageElement;
-              image.hidden = true;
-            }}
-            @load=${(event: Event) => {
-              const image = event.currentTarget as HTMLImageElement;
-              image.hidden = false;
-            }}
-          />`
-        : nothing}
-    `;
-    return html`<div class="contributor-stack">
-      ${people
-        .slice(0, 3)
-        .map(
-          person =>
-            html`<a
-              class="contributor-avatar"
-              href=${person.url || nothing}
-              target="_blank"
-              rel="noopener noreferrer"
-              tabindex="0"
-              aria-label=${`${person.username} — ${person.roles.join(', ')}`}
-              >${portrait(person)}<span
-                class="contributor-tooltip"
-                aria-hidden="true"
-                >${person.username} · ${person.roles.join(', ')}</span
-              ></a
-            >`,
-        )}
-      ${people.length > 3
-        ? html`<details class="contributor-overflow">
-            <summary aria-label=${`${people.length - 3} more contributors`}>
-              +${people.length - 3}
-            </summary>
-            <div class="contributor-menu">
-              ${people.slice(3).map(
-                person =>
-                  html`<a
-                    href=${person.url || nothing}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    tabindex="0"
-                    ><span class="contributor-avatar">${portrait(person)}</span
-                    ><span
-                      >${person.username}<br />${person.roles.join(', ')}</span
-                    ></a
-                  >`,
-              )}
-            </div>
-          </details>`
-        : nothing}
-    </div>`;
-  }
-
-  private static renderInstrumentalGap(gap?: InstrumentalGap) {
-    if (!gap) return nothing;
-    return html`<div
-      id="gap-${gap.insertBeforeIndex}"
-      class="lyrics-line lyrics-gap"
-      aria-hidden="true"
-      data-start-time="${gap.gapStart}"
-      data-end-time="${gap.gapEnd}"
-    >
-      <p class="main-vocal-container">
-        <span class="lyrics-word">
-          <span class="lyrics-syllable-wrap">
-            <span class="lyrics-syllable"></span>
-            <span class="lyrics-syllable"></span>
-            <span class="lyrics-syllable"></span>
-          </span>
-        </span>
-      </p>
-    </div>`;
-  }
-
-  private static buildTrackPronunciationClusters(
-    groups: Syllable[][],
-    tokens: TransliterationToken[] | undefined,
-    hasLeadingSpace: boolean[],
-    hasTrailingSpace: boolean[],
-    hasSpaceAfterWord: (wordIdx: number) => boolean,
-  ): Array<
-    Array<{
-      syllables: Array<{ syllable: Syllable; sylIdx: number }>;
-      tokens: TransliterationToken[];
-      hasFollowingGap: boolean;
-    }>
-  > {
-    let useTimedTokens = false;
-    if (tokens && tokens.length > 0) {
-      for (let gIdx = 0; gIdx < groups.length && !useTimedTokens; gIdx += 1) {
-        const group = groups[gIdx];
-        for (let sIdx = 0; sIdx < group.length && !useTimedTokens; sIdx += 1) {
-          const syl = group[sIdx];
-          for (
-            let tIdx = 0;
-            tIdx < tokens.length && !useTimedTokens;
-            tIdx += 1
-          ) {
-            const tok = tokens[tIdx];
-            if (
-              tok.text.trim() !== syl.text.trim() &&
-              AmLyrics.rangesOverlap(
-                syl.timestamp,
-                syl.endtime,
-                tok.timestamp,
-                tok.endtime,
-              )
-            ) {
-              useTimedTokens = true;
-            }
-          }
-        }
-      }
-    }
-
-    const claimedTokens = new Set<number>();
-    const perWordClusters: Array<
-      Array<{
-        syllables: Array<{ syllable: Syllable; sylIdx: number }>;
-        tokens: TransliterationToken[];
-        hasFollowingGap: boolean;
-      }>
-    > = [];
-
-    let lastTranslitWordIdx = -1;
-    let lastTranslitClusterIdx = -1;
-
-    for (let groupIdx = 0; groupIdx < groups.length; groupIdx += 1) {
-      const group = groups[groupIdx];
-      const clusters: Array<{
-        syllables: Array<{ syllable: Syllable; sylIdx: number }>;
-        tokens: TransliterationToken[];
-        hasFollowingGap: boolean;
-      }> = [];
-
-      if (useTimedTokens && tokens) {
-        const rawClusters: Array<{
-          syllables: Array<{ syllable: Syllable; sylIdx: number }>;
-          tokenIndices: number[];
-        }> = [];
-
-        for (let sylIdx = 0; sylIdx < group.length; sylIdx += 1) {
-          const syllable = group[sylIdx];
-          const overlappingIndices: number[] = [];
-          for (let tIdx = 0; tIdx < tokens.length; tIdx += 1) {
-            if (
-              !claimedTokens.has(tIdx) &&
-              tokens[tIdx].text.trim() !== syllable.text.trim() &&
-              AmLyrics.rangesOverlap(
-                syllable.timestamp,
-                syllable.endtime,
-                tokens[tIdx].timestamp,
-                tokens[tIdx].endtime,
-              )
-            ) {
-              overlappingIndices.push(tIdx);
-            }
-          }
-
-          const prevCluster = rawClusters[rawClusters.length - 1];
-          const sharesToken =
-            overlappingIndices.length > 0 &&
-            prevCluster &&
-            prevCluster.tokenIndices.length > 0 &&
-            overlappingIndices.some(idx =>
-              prevCluster.tokenIndices.includes(idx),
-            );
-
-          if (sharesToken && prevCluster) {
-            prevCluster.syllables.push({ syllable, sylIdx });
-            for (let i = 0; i < overlappingIndices.length; i += 1) {
-              const idx = overlappingIndices[i];
-              if (!prevCluster.tokenIndices.includes(idx)) {
-                prevCluster.tokenIndices.push(idx);
-              }
-            }
-          } else {
-            rawClusters.push({
-              syllables: [{ syllable, sylIdx }],
-              tokenIndices: overlappingIndices,
-            });
-          }
-        }
-
-        for (let cIdx = 0; cIdx < rawClusters.length; cIdx += 1) {
-          const raw = rawClusters[cIdx];
-          const sortedTokenIndices = raw.tokenIndices
-            .slice()
-            .sort((a, b) => a - b);
-          let clusterTokens = sortedTokenIndices.map(idx => tokens[idx]);
-          if (clusterTokens.length > 0) {
-            const mainJoined = raw.syllables
-              .map(entry => entry.syllable.text)
-              .join('')
-              .trim();
-            const tokJoined = clusterTokens
-              .map(tok => tok.text)
-              .join('')
-              .trim();
-            if (!tokJoined || mainJoined === tokJoined) {
-              clusterTokens = [];
-            } else {
-              for (let i = 0; i < sortedTokenIndices.length; i += 1) {
-                claimedTokens.add(sortedTokenIndices[i]);
-              }
-            }
-          }
-          if (clusterTokens.length > 0) {
-            lastTranslitWordIdx = groupIdx;
-            lastTranslitClusterIdx = clusters.length;
-          }
-          clusters.push({
-            syllables: raw.syllables,
-            tokens: clusterTokens,
-            hasFollowingGap: false,
-          });
-        }
-      } else {
-        for (let sylIdx = 0; sylIdx < group.length; sylIdx += 1) {
-          const syllable = group[sylIdx];
-          const isFirst = sylIdx === 0;
-          const isLast = sylIdx === group.length - 1;
-          let romanDisplayText = syllable.romanizedText || '';
-          if (isFirst && hasLeadingSpace[groupIdx] && romanDisplayText) {
-            romanDisplayText = romanDisplayText.replace(/^\s+/, '');
-          }
-          if (isLast && hasTrailingSpace[groupIdx] && romanDisplayText) {
-            romanDisplayText = romanDisplayText.replace(/\s+$/, '');
-          }
-          const trimmedRoman = romanDisplayText.trim();
-          const clusterTokens: TransliterationToken[] =
-            trimmedRoman && trimmedRoman !== syllable.text.trim()
-              ? [
-                  {
-                    text: trimmedRoman,
-                    timestamp: syllable.timestamp,
-                    endtime: syllable.endtime,
-                    isWordEnd: true,
-                  },
-                ]
-              : [];
-          if (clusterTokens.length > 0) {
-            lastTranslitWordIdx = groupIdx;
-            lastTranslitClusterIdx = clusters.length;
-          }
-          clusters.push({
-            syllables: [{ syllable, sylIdx }],
-            tokens: clusterTokens,
-            hasFollowingGap: false,
-          });
-        }
-      }
-
-      perWordClusters.push(clusters);
-    }
-
-    for (let groupIdx = 0; groupIdx < perWordClusters.length; groupIdx += 1) {
-      const wordClusters = perWordClusters[groupIdx];
-      for (let cIdx = 0; cIdx < wordClusters.length; cIdx += 1) {
-        const cluster = wordClusters[cIdx];
-        if (cluster.tokens.length > 0) {
-          const isLastClusterOfTrack =
-            groupIdx === lastTranslitWordIdx && cIdx === lastTranslitClusterIdx;
-          const isLastClusterInWord = cIdx === wordClusters.length - 1;
-          const endsWithWordSpace =
-            isLastClusterInWord && hasSpaceAfterWord(groupIdx);
-          const lastToken = cluster.tokens[cluster.tokens.length - 1];
-          cluster.hasFollowingGap =
-            !isLastClusterOfTrack &&
-            lastToken.isWordEnd !== false &&
-            !endsWithWordSpace;
-        }
-      }
-    }
-
-    return perWordClusters;
-  }
-
-  private static renderTimedRomanization(
-    groups: Syllable[][],
-    trackId: string,
-    independentTokens?: TransliterationToken[],
-  ) {
-    if (independentTokens && independentTokens.length > 0) {
-      const mainJoined = groups
-        .flat()
-        .map(s => s.text.trim())
-        .filter(Boolean)
-        .join(' ');
-      const tokenJoined = independentTokens
-        .map(t => t.text.trim())
-        .filter(Boolean)
-        .join(' ');
-      if (!tokenJoined || tokenJoined === mainJoined) return nothing;
-      return html`<span class="lyrics-timed-romanization" dir="ltr"
-        >${independentTokens.map((token, tokenIndex) => {
-          const prevToken = independentTokens[tokenIndex - 1];
-          const needsSpace = tokenIndex > 0 && prevToken?.isWordEnd !== false;
-          return html`${needsSpace ? ' ' : nothing}<span
-              class="lyrics-word"
-              data-virtual-word-id="${trackId}:reading-tok:${tokenIndex}"
-              data-virtual-word-start="${token.timestamp}"
-              data-virtual-word-end="${token.endtime}"
-              ><span class="lyrics-syllable-wrap"
-                ><span
-                  dir="ltr"
-                  class="lyrics-syllable transliteration no-chars"
-                  data-start-time="${token.timestamp}"
-                  data-end-time="${token.endtime}"
-                  data-duration="${Math.max(
-                    0,
-                    token.endtime - token.timestamp,
-                  )}"
-                  data-syllable-index="0"
-                  data-word-index="${tokenIndex}"
-                  data-wipe-ratio="1"
-                  >${token.text}</span
-                ></span
-              ></span
-            >`;
-        })}</span
-      >`;
-    }
-    const hasReading = (syllable: Syllable) =>
-      syllable.romanizedText?.trim() &&
-      syllable.romanizedText.trim() !== syllable.text.trim();
-    if (!groups.some(group => group.some(hasReading))) return nothing;
-    let previousReading: string | undefined;
-    return html`<span class="lyrics-timed-romanization" dir="ltr"
-      >${groups.map((group, groupIndex) => {
-        const readings = group.filter(hasReading);
-        if (!readings.length) return nothing;
-        const wordSpace =
-          previousReading !== undefined &&
-          !/\s$/.test(previousReading) &&
-          !/^\s/.test(readings[0].romanizedText || '');
-        previousReading = readings[readings.length - 1].romanizedText;
-        return html`${wordSpace ? ' ' : nothing}<span
-            class="lyrics-word"
-            data-virtual-word-id="${trackId}:reading:${groupIndex}"
-            data-virtual-word-start="${Math.min(
-              ...group.map(s => s.timestamp),
-            )}"
-            data-virtual-word-end="${Math.max(...group.map(s => s.endtime))}"
-            >${readings.map(
-              syllable =>
-                html`<span class="lyrics-syllable-wrap"
-                  ><span
-                    dir="ltr"
-                    class="lyrics-syllable transliteration no-chars"
-                    data-start-time="${syllable.timestamp}"
-                    data-end-time="${syllable.endtime}"
-                    data-duration="${syllable.endtime - syllable.timestamp}"
-                    data-syllable-index="0"
-                    data-word-index="${groupIndex}"
-                    data-wipe-ratio="1"
-                    >${syllable.romanizedText}</span
-                  ></span
-                >`,
-            )}</span
-          >`;
-      })}</span
-    >`;
-  }
-
   render() {
     if (this.fontFamily) {
       this.style.fontFamily = this.fontFamily;
@@ -10019,13 +5962,6 @@ export class AmLyrics extends LitElement {
     const sourceLabel = this.lyricsSource ?? 'Unavailable';
 
     const isUnsynced = this.cachedIsUnsynced;
-    const hasLeftAlignedLines = this.lyrics?.some(
-      line => !AmLyrics.isOppositeAgent(line),
-    );
-    const hasRightAlignedLines = this.lyrics?.some(line =>
-      AmLyrics.isOppositeAgent(line),
-    );
-    const hasDuetLines = hasLeftAlignedLines && hasRightAlignedLines;
 
     const renderContent = () => {
       if (this.isLoading) {
@@ -10050,8 +5986,6 @@ export class AmLyrics extends LitElement {
         allGaps.map(g => [g.insertBeforeIndex, g] as const),
       );
 
-      const initialFocusIdx = this.lastActiveIndex;
-
       return this.lyrics.map((line, lineIndex) => {
         const lineId = `lyrics-line-${lineIndex}`;
 
@@ -10063,294 +5997,52 @@ export class AmLyrics extends LitElement {
         // includes them and the wipe effect applies correctly.
         const hasBackground =
           line.backgroundText && line.backgroundText.length > 0;
-        const bgPlacement = hasBackground
-          ? AmLyrics.getBackgroundTextPlacement(line)
-          : 'after';
 
-        const backingWords: Array<{
-          group: Syllable[];
-          start: number;
-          end: number;
-          animateCharacters: boolean;
-          dir: 'rtl' | 'ltr' | null;
-          hasRTL: boolean;
-        }> = [];
-        const backingGroups: Syllable[][] = [];
-        const backing = line.backgroundText || [];
-        let hasBackingCharacterMotion = false;
-        for (let first = 0; first < backing.length; ) {
-          let last = first;
-          while (
-            last + 1 < backing.length &&
-            !/\s$/.test(backing[last].text) &&
-            !/^\s/.test(backing[last + 1].text)
-          )
-            last += 1;
-          const group = backing.slice(first, last + 1);
-          backingGroups.push(group);
-          const text = group.map(syllable => syllable.text).join('');
-          const start = backing[first].timestamp;
-          const end = backing[last].endtime;
-          const animateCharacters =
-            group.some(syllable => !syllable.lineSynced) &&
-            AmLyrics.characterMotionMode(text, end - start, true) !== 'none';
-          hasBackingCharacterMotion ||= animateCharacters;
-          backingWords.push({
-            group,
-            start,
-            end,
-            animateCharacters,
-            dir: AmLyrics.getTextDirection(text.trim()),
-            hasRTL: AmLyrics.strongRTLRegex.test(text),
-          });
-          first = last + 1;
-        }
+        // Create background vocals container (with romanization support)
+        const backgroundVocalElement = hasBackground
+          ? html`<p class="background-vocal-container">
+              <span class="background-vocal-wrap">
+                ${line.backgroundText!.map((syllable, syllableIndex) => {
+                  const startTimeMs = syllable.timestamp;
+                  const endTimeMs = syllable.endtime;
+                  const durationMs = endTimeMs - startTimeMs;
 
-        const lineData = this.cachedLineData?.[lineIndex];
-        const lineIsRTL = lineData?.lineIsRTL ?? false;
-        const bgGroupIsRTL = AmLyrics.resolveWordDirections(
-          backingWords.map(word => word.dir),
-          lineIsRTL,
-        );
-        const hasRTLWord =
-          (lineData?.hasRTLWord ?? false) ||
-          backingWords.some(word => word.hasRTL);
-        const hasLTRWord =
-          (lineData?.hasLTRWord ?? false) ||
-          backingWords.some(
-            (word, wordIndex) =>
-              word.group.some(s => s.text.trim().length > 0) &&
-              !bgGroupIsRTL[wordIndex],
-          );
-        const separateRomanization =
-          hasRTLWord &&
-          hasLTRWord &&
-          this.showRomanization &&
-          !AmLyrics.isLineSyncedLine(line);
-        const bgRuns = AmLyrics.groupBidiRuns(bgGroupIsRTL);
-        const bgHasTrailingSpace = backingWords.map(word =>
-          /\s+$/.test(word.group[word.group.length - 1]?.text || ''),
-        );
-        const bgHasLeadingSpace = backingWords.map(word =>
-          /^\s+/.test(word.group[0]?.text || ''),
-        );
-        const bgHasSpaceBetween = (prevIdx: number, nextIdx: number) =>
-          Boolean(bgHasTrailingSpace[prevIdx] || bgHasLeadingSpace[nextIdx]);
-        const bgClustersByWord =
-          this.showRomanization && !separateRomanization
-            ? AmLyrics.buildTrackPronunciationClusters(
-                backingGroups,
-                line.backgroundTransliteration,
-                bgHasLeadingSpace,
-                bgHasTrailingSpace,
-                wordIdx =>
-                  wordIdx + 1 < backingGroups.length &&
-                  bgHasSpaceBetween(wordIdx, wordIdx + 1),
-              )
-            : null;
-
-        const renderBackingWord = (wordIndex: number) => {
-          const backingWord = backingWords[wordIndex];
-          const { group } = backingWord;
-          const groupText = group.map(s => s.text).join('');
-          if (!groupText.trim()) return ' ';
-          const wordIsRTL = bgGroupIsRTL[wordIndex];
-          const groupLineSynced = group.some(s => s.lineSynced);
-          const animateWord = !groupLineSynced && backingWord.animateCharacters;
-          const visibleWordLength = AmLyrics.segmentGraphemes(
-            groupText.replace(/\s/g, ''),
-          ).length;
-          const shouldAllowBreak =
-            groupText.trim().length >= 16 ||
-            /[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/.test(
-              groupText,
-            );
-
-          const renderBackingSyllable = (
-            syllable: Syllable,
-            sylIdx: number,
-          ) => {
-            const startTimeMs = syllable.timestamp;
-            const endTimeMs = syllable.endtime;
-            const durationMs = endTimeMs - startTimeMs;
-            const isFirst = sylIdx === 0;
-            const isLast = sylIdx === group.length - 1;
-            let displayText = syllable.text || '';
-            if (isFirst && bgHasLeadingSpace[wordIndex]) {
-              displayText = displayText.replace(/^\s+/, '');
-            }
-            if (isLast && bgHasTrailingSpace[wordIndex]) {
-              displayText = displayText.replace(/\s+$/, '');
-            }
-
-            const bgGraphemes =
-              !syllable.lineSynced && backingWord.animateCharacters
-                ? AmLyrics.segmentGraphemes(displayText)
-                : [];
-            const bgVisibleChars = bgGraphemes.filter(ch => !/^\s+$/.test(ch));
-            let bgCharIndex = 0;
-
-            return html`<span
-              class="lyrics-syllable${wordIsRTL
-                ? ' rtl-text'
-                : ''} ${bgVisibleChars.length
-                ? 'has-chars'
-                : 'no-chars'}${syllable.lineSynced ? ' line-synced' : ''}"
-              ?data-word-boundary=${isLast && bgHasTrailingSpace[wordIndex]}
-              ?data-leading-boundary=${isFirst && bgHasLeadingSpace[wordIndex]}
-              data-start-time="${startTimeMs}"
-              data-end-time="${endTimeMs}"
-              data-duration="${durationMs}"
-              data-syllable-index="${sylIdx}"
-              data-word-index="${wordIndex}"
-              data-word-length="${visibleWordLength}"
-              data-wipe-ratio="1"
-              >${bgVisibleChars.length
-                ? bgGraphemes.map(char => {
-                    if (/^\s+$/.test(char)) return char;
-                    const index = bgCharIndex;
-                    bgCharIndex += 1;
-                    return html`<span class="char-motion"
-                      ><span
-                        class="char"
-                        data-syllable-char-index="${index}"
-                        data-wipe-start="${index / bgVisibleChars.length}"
-                        data-wipe-duration="${1 / bgVisibleChars.length}"
-                        >${char}</span
-                      ></span
-                    >`;
-                  })
-                : displayText}</span
-            >`;
-          };
-
-          const wordClusters = bgClustersByWord?.[wordIndex];
-
-          return html`<span
-            dir="${wordIsRTL ? 'rtl' : 'ltr'}"
-            class="lyrics-word${animateWord
-              ? ' char-rise'
-              : ''}${shouldAllowBreak ? ' allow-break' : ''}${groupLineSynced
-              ? ' line-synced-word'
-              : ''}"
-            data-virtual-word-id="bg-${lineIndex}-${wordIndex}-${backingWord.start}"
-            data-virtual-word-start="${backingWord.start}"
-            data-virtual-word-end="${backingWord.end}"
-            >${wordClusters
-              ? wordClusters.map(cluster => {
-                  if (!cluster.tokens.length) {
-                    return cluster.syllables.map(
-                      entry =>
-                        html`<span class="lyrics-syllable-wrap"
-                          >${renderBackingSyllable(
-                            entry.syllable,
-                            entry.sylIdx,
-                          )}</span
-                        >`,
-                    );
-                  }
-                  return html`<span
-                    class="lyrics-syllable-wrap has-transliteration"
-                    ><span class="lyrics-pronunciation-main"
-                      >${cluster.syllables.map(entry =>
-                        renderBackingSyllable(entry.syllable, entry.sylIdx),
-                      )}</span
-                    ><span
-                      class="lyrics-pronunciation-row${cluster.hasFollowingGap
-                        ? ' has-word-gap'
-                        : ''}"
-                      >${cluster.tokens.map(token => {
-                        const tokDuration = Math.max(
-                          0,
-                          token.endtime - token.timestamp,
-                        );
-                        const tokIsRTL =
-                          AmLyrics.getTextDirection(token.text) === 'rtl';
-                        return html`<span
-                          dir="auto"
-                          class="lyrics-syllable transliteration no-chars${tokIsRTL
-                            ? ' wipe-rtl'
-                            : ''}${groupLineSynced
-                            ? ' line-synced'
-                            : ''}${token.isWordEnd !== false
-                            ? ' is-word-end'
+                  const bgRomanizedText =
+                    this.showRomanization &&
+                    syllable.romanizedText &&
+                    syllable.romanizedText.trim() !== syllable.text.trim()
+                      ? html`<span
+                          class="lyrics-syllable transliteration no-chars ${syllable.lineSynced
+                            ? 'line-synced'
                             : ''}"
-                          data-start-time="${token.timestamp}"
-                          data-end-time="${token.endtime}"
-                          data-duration="${tokDuration}"
+                          data-start-time="${startTimeMs}"
+                          data-end-time="${endTimeMs}"
+                          data-duration="${durationMs}"
                           data-syllable-index="0"
                           data-wipe-ratio="1"
-                          >${token.text}</span
-                        >`;
-                      })}</span
+                          >${syllable.romanizedText}</span
+                        >`
+                      : '';
+
+                  return html`<span class="lyrics-word"
+                    ><span
+                      class="lyrics-syllable-wrap${bgRomanizedText
+                        ? ' has-transliteration'
+                        : ''}"
+                      ><span
+                        class="lyrics-syllable no-chars${syllable.lineSynced
+                          ? ' line-synced'
+                          : ''}"
+                        data-start-time="${startTimeMs}"
+                        data-end-time="${endTimeMs}"
+                        data-duration="${durationMs}"
+                        data-syllable-index="${syllableIndex}"
+                        data-wipe-ratio="1"
+                        >${syllable.text}</span
+                      >${bgRomanizedText}</span
                     ></span
                   >`;
-                })
-              : group.map(
-                  (syllable, sylIdx) =>
-                    html`<span class="lyrics-syllable-wrap"
-                      >${renderBackingSyllable(syllable, sylIdx)}</span
-                    >`,
-                )}</span
-          >`;
-        };
-
-        const bgFullText = backing
-          .map(s => s.text)
-          .join('')
-          .trim();
-        const backgroundTranslationElement =
-          this.showTranslation &&
-          this.translationMode === 'subtitle' &&
-          line.backgroundTranslation &&
-          line.backgroundTranslation.trim() !== bgFullText
-            ? html`<div
-                class="lyrics-translation-container background-translation"
-              >
-                ${line.backgroundTranslation}
-              </div>`
-            : nothing;
-
-        // Create background vocals container (with romanization & bg translation support)
-        const backgroundVocalElement = hasBackground
-          ? html`<p
-              class="background-vocal-container background-${bgPlacement}"
-            >
-              <span class="background-vocal-wrap">
-                ${bgRuns.map((run, runIdx) => {
-                  const prevRun = bgRuns[runIdx - 1];
-                  const leadingSpace =
-                    prevRun &&
-                    bgHasSpaceBetween(
-                      prevRun.indices[prevRun.indices.length - 1],
-                      run.indices[0],
-                    );
-                  const runContent = run.indices.map((wordIndex, idxInRun) => {
-                    const prevWordIdx = run.indices[idxInRun - 1];
-                    const interWordSpace =
-                      prevWordIdx !== undefined &&
-                      bgHasSpaceBetween(prevWordIdx, wordIndex);
-                    return html`${interWordSpace
-                      ? ' '
-                      : nothing}${renderBackingWord(wordIndex)}`;
-                  });
-                  if (run.isRTL !== lineIsRTL) {
-                    return html`${leadingSpace ? ' ' : nothing}<span
-                        class="bidi-run"
-                        dir="${run.isRTL ? 'rtl' : 'ltr'}"
-                        >${runContent}</span
-                      >`;
-                  }
-                  return html`${leadingSpace ? ' ' : nothing}${runContent}`;
                 })}
-                ${separateRomanization
-                  ? AmLyrics.renderTimedRomanization(
-                      backingGroups,
-                      `bg-${lineIndex}`,
-                      line.backgroundTransliteration,
-                    )
-                  : nothing}
-                ${backgroundTranslationElement}
               </span>
             </p>`
           : '';
@@ -10360,288 +6052,222 @@ export class AmLyrics extends LitElement {
         // translation/romanization block for background — it would just duplicate
         // the main line's text.
 
+        const bgPlacement = hasBackground
+          ? AmLyrics.getBackgroundTextPlacement(line)
+          : 'after';
+
+        const lineData = this.cachedLineData?.[lineIndex];
         const wordGroups = lineData?.wordGroups ?? [];
         const groupGrowable = lineData?.groupGrowable ?? [];
         const groupGlowing = lineData?.groupGlowing ?? [];
         const groupCharRise = lineData?.groupCharRise ?? [];
-        const groupCharDrag = lineData?.groupCharDrag ?? [];
-        const groupIsRTL = lineData?.groupIsRTL ?? [];
-        const hasCharacterMotion =
-          hasBackingCharacterMotion ||
-          groupGrowable.includes(true) ||
-          groupCharRise.includes(true) ||
-          groupCharDrag.includes(true);
+        const vwFullText = lineData?.vwFullText ?? [];
         const vwFullDuration = lineData?.vwFullDuration ?? [];
         const vwCharOffset = lineData?.vwCharOffset ?? [];
-        const vwStartMs = lineData?.vwStartMs ?? [];
-        const vwEndMs = lineData?.vwEndMs ?? [];
+        const lineIsRTL = lineData?.lineIsRTL ?? false;
 
-        const mainHasTrailingSpace = wordGroups.map(group =>
-          /\s+$/.test(group[group.length - 1]?.text || ''),
-        );
-        const mainHasLeadingSpace = wordGroups.map(group =>
-          /^\s+/.test(group[0]?.text || ''),
-        );
-        const mainHasSpaceBetween = (prevIdx: number, nextIdx: number) =>
-          Boolean(
-            mainHasTrailingSpace[prevIdx] || mainHasLeadingSpace[nextIdx],
-          );
-        const mainRuns = AmLyrics.groupBidiRuns(groupIsRTL);
-        const mainClustersByWord =
-          this.showRomanization && !separateRomanization
-            ? AmLyrics.buildTrackPronunciationClusters(
-                wordGroups,
-                line.transliteration,
-                mainHasLeadingSpace,
-                mainHasTrailingSpace,
-                wordIdx =>
-                  wordIdx + 1 < wordGroups.length &&
-                  mainHasSpaceBetween(wordIdx, wordIdx + 1),
-              )
-            : null;
+        // Create main vocals using YouLyPlus syllable structure
+        const mainVocalElement = html`<p
+          class="main-vocal-container ${lineIsRTL ? 'rtl-text' : ''}"
+        >
+          ${wordGroups.map((group, groupIdx) => {
+            const isGrowable = groupGrowable[groupIdx];
+            const isGlowing = groupGlowing[groupIdx];
+            const isCharRise = groupCharRise[groupIdx];
+            const isAnimatedByChar = isGrowable || isCharRise;
+            const groupLineSynced = group.some(s => s.lineSynced);
 
-        const renderMainWord = (groupIdx: number) => {
-          const group = wordGroups[groupIdx];
-          const isGrowable = groupGrowable[groupIdx];
-          const isGlowing = groupGlowing[groupIdx];
-          const isCharRise = groupCharRise[groupIdx];
-          const isCharDrag = groupCharDrag[groupIdx];
-          const isAnimatedByChar = isGrowable || isCharRise || isCharDrag;
-          const groupLineSynced =
-            line.isWordSynced === false || group.some(s => s.lineSynced);
-          const wordIsRTL = groupIsRTL[groupIdx] ?? lineIsRTL;
+            const wordText = isAnimatedByChar ? vwFullText[groupIdx] : '';
+            const wordDuration = isAnimatedByChar
+              ? vwFullDuration[groupIdx]
+              : 0;
+            const wordNumChars = wordText.length;
+            const groupCharOffset = isAnimatedByChar
+              ? vwCharOffset[groupIdx]
+              : 0;
 
-          const wordDuration = isAnimatedByChar ? vwFullDuration[groupIdx] : 0;
-          const groupCharOffset = isAnimatedByChar ? vwCharOffset[groupIdx] : 0;
-          const virtualWordId = `${lineIndex}:${groupIdx}:${vwStartMs[groupIdx]}:${vwEndMs[groupIdx]}`;
-          const virtualWordStart = vwStartMs[groupIdx];
-          const virtualWordEnd = vwEndMs[groupIdx];
+            let sylCharAccumulator = 0;
 
-          let sylCharAccumulator = 0;
+            const groupText = group.map(s => s.text).join('');
+            const shouldAllowBreak =
+              groupText.trim().length >= 16 ||
+              /[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/.test(
+                groupText,
+              );
 
-          const groupText = group.map(s => s.text).join('');
-          if (!groupText.trim()) return ' ';
-          const visibleWordLength = AmLyrics.segmentGraphemes(
-            groupText.replace(/\s/g, ''),
-          ).length;
-          const shouldAllowBreak =
-            groupText.trim().length >= 16 ||
-            /[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/.test(
-              groupText,
+            // Calculate dynamic rise duration based on the audio duration of the word
+            const wordStartTimeMs = group[0].timestamp;
+            const wordEndTimeMs = group[group.length - 1].endtime;
+            const actualDurationMs = wordEndTimeMs - wordStartTimeMs;
+            // Base float is 0.8s, plus a portion of the audio duration, capped between 1.0s and 2.5s
+            const riseDuration = Math.max(
+              1.2,
+              Math.min(2.5, 1.2 + (actualDurationMs / 1000) * 0.6),
             );
 
-          const renderMainSyllable = (syllable: Syllable, sylIdx: number) => {
-            const startTimeMs = syllable.timestamp;
-            const endTimeMs = syllable.endtime;
-            const durationMs = endTimeMs - startTimeMs;
-            const isFirst = sylIdx === 0;
-            const isLast = sylIdx === group.length - 1;
-            let text = syllable.text || '';
-            if (isFirst && mainHasLeadingSpace[groupIdx]) {
-              text = text.replace(/^\s+/, '');
-            }
-            if (isLast && mainHasTrailingSpace[groupIdx]) {
-              text = text.replace(/\s+$/, '');
-            }
+            return html`<span
+              class="lyrics-word${isGrowable ? ' growable' : ''}${isCharRise
+                ? ' char-rise'
+                : ''}${isGlowing ? ' glowing' : ''}${shouldAllowBreak
+                ? ' allow-break'
+                : ''}"
+              style="--rise-duration: ${riseDuration}s"
+              >${group.map((syllable, sylIdx) => {
+                const startTimeMs = syllable.timestamp;
+                const endTimeMs = syllable.endtime;
+                const durationMs = endTimeMs - startTimeMs;
+                const text = syllable.text || '';
 
-            // Para line-synced con emphasis/glow: renderizar con has-chars + finished
-            // para que el texto ya esté blanco, y solo corra el rise/glow de caracteres.
-            const isLineSyncedWithGlow =
-              groupLineSynced && (isGlowing || isGrowable);
-            const animateSyllable =
-              isAnimatedByChar && (!groupLineSynced || isLineSyncedWithGlow);
+                const romanizedText =
+                  this.showRomanization &&
+                  syllable.romanizedText &&
+                  syllable.romanizedText.trim() !== syllable.text.trim()
+                    ? html`<span
+                        class="lyrics-syllable transliteration no-chars ${groupLineSynced
+                          ? 'line-synced'
+                          : ''}"
+                        data-start-time="${startTimeMs}"
+                        data-end-time="${endTimeMs}"
+                        data-duration="${durationMs}"
+                        data-syllable-index="0"
+                        data-wipe-ratio="1"
+                        >${syllable.romanizedText}</span
+                      >`
+                    : '';
 
-            let syllableContent: any = text;
+                let syllableContent: any = text;
 
-            if (animateSyllable) {
-              syllableContent = html`${AmLyrics.segmentGraphemes(text).map(
-                char => {
-                  if (/^\s+$/.test(char)) return char;
+                if (isAnimatedByChar) {
+                  let charIndexInsideSyllable = 0;
+                  const numCharsInSyllable =
+                    text.replace(/\s/g, '').length || 1;
 
-                  const charIndexInsideWord =
-                    groupCharOffset + sylCharAccumulator;
-                  sylCharAccumulator += 1;
+                  syllableContent = html`${text.split('').map(char => {
+                    if (char === ' ') return ' ';
 
-                  return html`<span class="char-motion"
-                    ><span
+                    const charIndexInsideWord =
+                      groupCharOffset + sylCharAccumulator;
+                    const charStartPercentVal =
+                      charIndexInsideSyllable / numCharsInSyllable;
+
+                    sylCharAccumulator += 1;
+                    charIndexInsideSyllable += 1;
+
+                    const minDuration = 400;
+                    const maxDuration = 3000;
+                    const easingPower = 3;
+                    const progress = Math.min(
+                      1,
+                      Math.max(
+                        0,
+                        (wordDuration - minDuration) /
+                          (maxDuration - minDuration),
+                      ),
+                    );
+                    const easedProgress = progress ** easingPower;
+
+                    const isLongWord = wordNumChars > 5;
+                    const isShortDuration = wordDuration < 1200;
+                    let maxDecayRate = 0;
+                    if (isLongWord || isShortDuration) {
+                      let decayStrength = 0;
+                      if (isLongWord)
+                        decayStrength +=
+                          Math.min((wordNumChars - 5) / 5, 1.0) * 0.4;
+                      if (isShortDuration && wordNumChars > 3)
+                        decayStrength +=
+                          Math.max(0, 1.0 - (wordDuration - 800) / 400) * 0.3;
+                      else if (isShortDuration && wordNumChars <= 3)
+                        decayStrength +=
+                          Math.max(0, 1.0 - (wordDuration - 800) / 400) * 0.1;
+                      maxDecayRate = Math.min(decayStrength, 0.7);
+                    }
+
+                    const positionInWord =
+                      wordNumChars > 1
+                        ? charIndexInsideWord / (wordNumChars - 1)
+                        : 0;
+                    const decayFactor = 1.0 - positionInWord * maxDecayRate;
+                    const charProgress = easedProgress * decayFactor;
+
+                    const baseGrowth = wordNumChars <= 3 ? 0.05 : 0.04;
+                    const charMaxScale = 1.0 + baseGrowth + charProgress * 0.08;
+                    const glowDurFactor = Math.min(1.1, wordDuration / 1500);
+                    let glowLenFactor = 1.0;
+                    if (wordNumChars <= 3) {
+                      glowLenFactor = 0.85;
+                    } else if (wordNumChars >= 6) {
+                      glowLenFactor = 1.1;
+                    }
+                    const glowIntensityScale = glowDurFactor * glowLenFactor;
+                    const charShadowIntensity = isGlowing
+                      ? (0.35 + charProgress * 0.45) * glowIntensityScale
+                      : 0;
+                    const normalizedGrowth = (charMaxScale - 1.0) / 0.1;
+                    const effectiveDuration =
+                      (wordDuration + durationMs * 2) / 3;
+                    const peakMultiplier = Math.min(
+                      1,
+                      Math.max(0.3, effectiveDuration / 2000),
+                    );
+                    const charTranslateYPeak =
+                      -normalizedGrowth * (2 * peakMultiplier); // Further dampened lift peak
+
+                    const position = (charIndexInsideWord + 0.5) / wordNumChars;
+                    const horizontalOffset =
+                      (position - 0.5) * 2 * ((charMaxScale - 1.0) * 25);
+
+                    return html`<span
                       class="char"
                       data-char-index="${charIndexInsideWord}"
                       data-syllable-char-index="${charIndexInsideWord}"
+                      data-wipe-start="${charStartPercentVal.toFixed(4)}"
+                      data-wipe-duration="${(1 / numCharsInSyllable).toFixed(
+                        4,
+                      )}"
+                      data-horizontal-offset="${horizontalOffset.toFixed(2)}"
+                      data-max-scale="${charMaxScale.toFixed(3)}"
+                      data-matrix-scale="${(charMaxScale * 0.98).toFixed(3)}"
+                      data-char-offset-x="${(horizontalOffset * 0.98).toFixed(
+                        2,
+                      )}"
+                      data-shadow-intensity="${charShadowIntensity.toFixed(3)}"
+                      data-translate-y-peak="${charTranslateYPeak.toFixed(3)}"
                       >${char}</span
-                    ></span
-                  >`;
-                },
-              )}`;
-            }
+                    >`;
+                  })}`;
+                }
 
-            const isLineSyncedFinished = isLineSyncedWithGlow
-              ? ' finished'
-              : '';
-            return html`<span
-              class="lyrics-syllable${wordIsRTL
-                ? ' rtl-text'
-                : ''}${groupLineSynced ? ' line-synced' : ''}${animateSyllable
-                ? ' has-chars'
-                : ' no-chars'}${isLineSyncedFinished}"
-              ?data-word-boundary=${isLast && mainHasTrailingSpace[groupIdx]}
-              ?data-leading-boundary=${isFirst && mainHasLeadingSpace[groupIdx]}
-              data-start-time="${startTimeMs}"
-              data-end-time="${endTimeMs}"
-              data-duration="${durationMs}"
-              data-word-duration="${wordDuration}"
-              data-syllable-index="${sylIdx}"
-              data-word-index="${groupIdx}"
-              data-word-length="${visibleWordLength}"
-              data-wipe-ratio="1"
-              >${syllableContent}</span
+                return html`<span
+                  class="lyrics-syllable-wrap${romanizedText
+                    ? ' has-transliteration'
+                    : ''}"
+                  ><span
+                    class="lyrics-syllable${groupLineSynced
+                      ? ' line-synced'
+                      : ''}${isAnimatedByChar ? ' has-chars' : ' no-chars'}"
+                    data-start-time="${startTimeMs}"
+                    data-end-time="${endTimeMs}"
+                    data-duration="${durationMs}"
+                    data-word-duration="${wordDuration}"
+                    data-syllable-index="${sylIdx}"
+                    data-wipe-ratio="1"
+                    >${syllableContent}</span
+                  >${romanizedText}</span
+                >`;
+              })}</span
             >`;
-          };
+          })}
+        </p>`;
 
-          const wordClusters = mainClustersByWord?.[groupIdx];
-
-          return html`<span
-            dir="${wordIsRTL ? 'rtl' : 'ltr'}"
-            class="lyrics-word${isGrowable ? ' growable' : ''}${isCharRise
-              ? ' char-rise'
-              : ''}${isCharDrag ? ' char-drag' : ''}${isGlowing
-              ? ' glowing'
-              : ''}${shouldAllowBreak ? ' allow-break' : ''}${groupLineSynced
-              ? ' line-synced-word'
-              : ''}"
-            data-virtual-word-id="${virtualWordId}"
-            data-virtual-word-start="${virtualWordStart}"
-            data-virtual-word-end="${virtualWordEnd}"
-            >${wordClusters
-              ? wordClusters.map(cluster => {
-                  if (!cluster.tokens.length) {
-                    return cluster.syllables.map(
-                      entry =>
-                        html`<span class="lyrics-syllable-wrap"
-                          >${renderMainSyllable(
-                            entry.syllable,
-                            entry.sylIdx,
-                          )}</span
-                        >`,
-                    );
-                  }
-                  return html`<span
-                    class="lyrics-syllable-wrap has-transliteration"
-                    ><span class="lyrics-pronunciation-main"
-                      >${cluster.syllables.map(entry =>
-                        renderMainSyllable(entry.syllable, entry.sylIdx),
-                      )}</span
-                    ><span
-                      class="lyrics-pronunciation-row${cluster.hasFollowingGap
-                        ? ' has-word-gap'
-                        : ''}"
-                      >${cluster.tokens.map(token => {
-                        const tokDuration = Math.max(
-                          0,
-                          token.endtime - token.timestamp,
-                        );
-                        const tokIsRTL =
-                          AmLyrics.getTextDirection(token.text) === 'rtl';
-                        return html`<span
-                          dir="auto"
-                          class="lyrics-syllable transliteration no-chars${tokIsRTL
-                            ? ' wipe-rtl'
-                            : ''}${groupLineSynced
-                            ? ' line-synced'
-                            : ''}${token.isWordEnd !== false
-                            ? ' is-word-end'
-                            : ''}"
-                          data-start-time="${token.timestamp}"
-                          data-end-time="${token.endtime}"
-                          data-duration="${tokDuration}"
-                          data-syllable-index="0"
-                          data-wipe-ratio="1"
-                          >${token.text}</span
-                        >`;
-                      })}</span
-                    ></span
-                  >`;
-                })
-              : group.map(
-                  (syllable, sylIdx) =>
-                    html`<span class="lyrics-syllable-wrap"
-                      >${renderMainSyllable(syllable, sylIdx)}</span
-                    >`,
-                )}</span
-          >`;
-        };
-
+        // Translation container (if enabled)
+        // Hide translation if it matches the original line text
         const fullLineText = line.text
           .map(s => s.text)
           .join('')
           .trim();
-        const replaceWithTranslation =
-          this.showTranslation &&
-          this.translationMode === 'replace' &&
-          Boolean(line.translation && line.translation.trim() !== fullLineText);
-        const lineIsLineSynced =
-          replaceWithTranslation || AmLyrics.isLineSyncedLine(line);
-        const mainVocalElement = html`<p
-          class="main-vocal-container ${lineIsRTL
-            ? 'rtl-text'
-            : ''}${lineIsLineSynced
-            ? ' line-synced-track'
-            : ''}${separateRomanization ? ' has-separate-romanization' : ''}"
-        >
-          ${replaceWithTranslation
-            ? html`<span class="lyrics-word line-synced-word"
-                ><span class="lyrics-syllable-wrap"
-                  ><span
-                    class="lyrics-syllable line-synced no-chars"
-                    data-start-time="${lineStartTime}"
-                    data-end-time="${lineEndTime}"
-                    data-duration="${Math.max(0, lineEndTime - lineStartTime)}"
-                    data-syllable-index="0"
-                    data-word-index="0"
-                    data-wipe-ratio="1"
-                    >${line.translation}</span
-                  ></span
-                ></span
-              >`
-            : mainRuns.map((run, runIdx) => {
-                const prevRun = mainRuns[runIdx - 1];
-                const leadingSpace =
-                  prevRun &&
-                  mainHasSpaceBetween(
-                    prevRun.indices[prevRun.indices.length - 1],
-                    run.indices[0],
-                  );
-                const runContent = run.indices.map((groupIdx, idxInRun) => {
-                  const prevGroupIdx = run.indices[idxInRun - 1];
-                  const interWordSpace =
-                    prevGroupIdx !== undefined &&
-                    mainHasSpaceBetween(prevGroupIdx, groupIdx);
-                  return html`${interWordSpace ? ' ' : nothing}${renderMainWord(
-                    groupIdx,
-                  )}`;
-                });
-                if (run.isRTL !== lineIsRTL) {
-                  return html`${leadingSpace ? ' ' : nothing}<span
-                      class="bidi-run"
-                      dir="${run.isRTL ? 'rtl' : 'ltr'}"
-                      >${runContent}</span
-                    >`;
-                }
-                return html`${leadingSpace ? ' ' : nothing}${runContent}`;
-              })}
-          ${separateRomanization && !replaceWithTranslation
-            ? AmLyrics.renderTimedRomanization(
-                wordGroups,
-                `${lineIndex}`,
-                line.transliteration,
-              )
-            : nothing}
-        </p>`;
-
-        // Translation container (if enabled in subtitle mode)
-        // Hide translation if it matches the original line text
         const translationElement =
           this.showTranslation &&
-          !replaceWithTranslation &&
           line.translation &&
           line.translation.trim() !== fullLineText
             ? html`<div class="lyrics-translation-container">
@@ -10654,50 +6280,81 @@ export class AmLyrics extends LitElement {
         const lineRomanizationElement =
           this.showRomanization &&
           line.romanizedText &&
-          !line.transliteration?.length &&
           !line.text.some(s => s.romanizedText) &&
           line.romanizedText.trim() !== fullLineText
-            ? html`<div class="lyrics-romanization-container" dir="auto">
+            ? html`<div
+                class="lyrics-romanization-container ${lineIsRTL
+                  ? 'rtl-text'
+                  : ''}"
+              >
                 ${line.romanizedText}
               </div>`
             : '';
 
-        const isTallScript = AmLyrics.tallScriptRegex.test(fullLineText);
-
         // Check for instrumental gap before this line
+        let maybeInstrumentalBlock: unknown = null;
+        const gapForLine = gapByIndex.get(lineIndex);
+        if (gapForLine) {
+          const gapDuration = gapForLine.gapEnd - gapForLine.gapStart;
+          // Calculate dot timing for fill-up animation (3 dots)
+          const dotDuration = gapDuration / 3;
+          const gapLoopDelay = AmLyrics.getGapLoopDelay(gapDuration);
+
+          // Gap starts without 'active' — _onTimeChanged toggles it imperatively
+          maybeInstrumentalBlock = html`<div
+            id="gap-${lineIndex}"
+            class="lyrics-line lyrics-gap"
+            data-start-time="${gapForLine.gapStart}"
+            data-end-time="${gapForLine.gapEnd}"
+            style="--gap-pulse-duration: ${GAP_PULSE_DURATION_MS}ms; --gap-loop-delay: -${gapLoopDelay}ms; --gap-exit-duration: ${GAP_EXIT_LEAD_MS}ms; --gap-exit-scale: ${GAP_MIN_SCALE};"
+          >
+            <p class="main-vocal-container">
+              <span class="lyrics-word"
+                ><span class="lyrics-syllable-wrap"
+                  ><span
+                    class="lyrics-syllable"
+                    data-start-time="${gapForLine.gapStart}"
+                    data-end-time="${gapForLine.gapStart + dotDuration}"
+                    data-duration="${dotDuration}"
+                    data-wipe-ratio="1"
+                    data-syllable-index="0"
+                  ></span></span
+                ><span class="lyrics-syllable-wrap"
+                  ><span
+                    class="lyrics-syllable"
+                    data-start-time="${gapForLine.gapStart + dotDuration}"
+                    data-end-time="${gapForLine.gapStart + dotDuration * 2}"
+                    data-duration="${dotDuration}"
+                    data-wipe-ratio="1"
+                    data-syllable-index="1"
+                  ></span></span
+                ><span class="lyrics-syllable-wrap"
+                  ><span
+                    class="lyrics-syllable"
+                    data-start-time="${gapForLine.gapStart + dotDuration * 2}"
+                    data-end-time="${gapForLine.gapEnd}"
+                    data-duration="${dotDuration}"
+                    data-wipe-ratio="1"
+                    data-syllable-index="2"
+                  ></span></span
+              ></span>
+            </p>
+          </div>`;
+        }
+
         return html`
-          ${AmLyrics.renderInstrumentalGap(gapByIndex.get(lineIndex))}
+          ${maybeInstrumentalBlock}
           <div
             id="${lineId}"
-            data-lyric-viewport="${Math.abs(lineIndex - initialFocusIdx) > 20
-              ? 'far'
-              : 'near'}"
-            class="lyrics-line ${AmLyrics.isOppositeAgent(line)
+            class="lyrics-line ${line.alignment === 'end'
               ? 'singer-right'
-              : 'singer-left'} ${lineIsRTL ? 'rtl-text' : ''} ${hasBackground
-              ? `bg-${bgPlacement}`
-              : ''} ${hasCharacterMotion
-              ? 'has-character-motion'
-              : ''} ${line.isParagraphStart
-              ? 'paragraph-start'
-              : ''} ${isTallScript ? 'tall-script' : ''}"
-            role="${isUnsynced ? 'paragraph' : 'button'}"
-            aria-label="${isUnsynced
-              ? fullLineText
-              : `Seek to lyric: ${fullLineText}`}"
+              : 'singer-left'} ${lineIsRTL ? 'rtl-text' : ''}"
             data-start-time="${lineStartTime}"
             data-end-time="${lineEndTime}"
-            @pointerdown=${(e: PointerEvent) =>
-              this.animateLineTouch(e.currentTarget as HTMLElement, true)}
-            @pointerup=${(e: PointerEvent) =>
-              this.animateLineTouch(e.currentTarget as HTMLElement, false)}
-            @pointercancel=${(e: PointerEvent) =>
-              this.animateLineTouch(e.currentTarget as HTMLElement, false)}
             @click=${() => this.handleLineClick(line)}
-            tabindex="${isUnsynced ? -1 : 0}"
+            tabindex="0"
             @keydown=${(e: KeyboardEvent) => {
               if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
                 this.handleLineClick(line);
               }
             }}
@@ -10713,87 +6370,22 @@ export class AmLyrics extends LitElement {
       });
     };
 
-    const hasSecondaryTrack =
-      (this.showTranslation &&
-        Boolean(this.lyrics?.some(line => line.translation))) ||
-      (this.showRomanization &&
-        Boolean(
-          this.lyrics?.some(
-            line =>
-              line.romanizedText ||
-              Boolean(line.transliteration?.length) ||
-              Boolean(line.backgroundTransliteration?.length) ||
-              line.text.some(s => Boolean(s.romanizedText)),
-          ),
-        ));
-
-    const autoTranslationActive =
-      this.hasAutoTranslation && this.showTranslation;
-    const autoRomanizationActive =
-      this.hasAutoRomanization && this.showRomanization;
-    let autoDisclaimer = '';
-    if (autoTranslationActive && autoRomanizationActive) {
-      autoDisclaimer = 'Automatically created translation and pronunciation';
-    } else if (autoTranslationActive) {
-      autoDisclaimer = 'Automatically created translation';
-    } else if (autoRomanizationActive) {
-      autoDisclaimer = 'Automatically created pronunciation';
-    }
-
     return html`
-      ${!isUnsynced
-        ? html`<div class="lyrics-scroll-timestamp" aria-hidden="true" hidden>
-            <svg
-              class="lyrics-scroll-timestamp-icon"
-              viewBox="0 0 16 16"
-              width="12"
-              height="12"
-              fill="currentColor"
-            >
-              <circle
-                cx="8"
-                cy="8"
-                r="6.2"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-              />
-              <path
-                d="M8 4.4V8l2.5 1.5"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-            <span></span>
-          </div>`
-        : nothing}
       <div
         class="lyrics-container ${isUnsynced
           ? 'is-unsynced'
-          : ''} ${!isUnsynced && !this.noBlur
-          ? 'blur-inactive-enabled'
-          : ''} ${hasDuetLines ? 'has-duet-lines' : ''} ${hasSecondaryTrack
-          ? 'has-secondary-track'
-          : ''} ${this.shouldReduceMotion ? 'reduced-motion' : ''}"
-        role="region"
-        aria-label=${isUnsynced ? 'Lyrics' : 'Synced lyrics'}
+          : 'blur-inactive-enabled'}"
       >
         ${!this.isLoading && this.lyrics && this.lyrics.length > 0
           ? html`
               <div class="lyrics-header">
                 <div class="header-controls">
                   <button
-                    type="button"
                     class="download-button ${this.showRomanization
                       ? 'active'
                       : ''}"
                     @click=${this.toggleRomanization}
                     title="Toggle Romanization"
-                    aria-label="Toggle romanization"
-                    aria-pressed="${this.showRomanization}"
                   >
                     <svg
                       xmlns="http://www.w3.org/2000/svg"
@@ -10815,14 +6407,11 @@ export class AmLyrics extends LitElement {
                     </svg>
                   </button>
                   <button
-                    type="button"
                     class="download-button ${this.showTranslation
                       ? 'active'
                       : ''}"
                     @click=${this.toggleTranslation}
                     title="Toggle Translation"
-                    aria-label="Toggle translation"
-                    aria-pressed="${this.showTranslation}"
                   >
                     <svg
                       xmlns="http://www.w3.org/2000/svg"
@@ -10845,78 +6434,70 @@ export class AmLyrics extends LitElement {
                     </svg>
                   </button>
                 </div>
-                ${!this.isSpicyLyricsSource()
-                  ? html`<div class="download-controls">
-                      <select
-                        class="format-select"
-                        aria-label="Lyrics download format"
-                        @change=${(e: Event) => {
-                          this.downloadFormat = (e.target as HTMLSelectElement)
-                            .value as typeof this.downloadFormat;
-                        }}
-                        .value=${this.downloadFormat}
-                        @click=${(e: Event) => e.stopPropagation()}
-                      >
-                        <option value="auto">Auto</option>
-                        <option value="lrc">LRC</option>
-                        <option value="ttml">TTML</option>
-                        <option value="plain">Plain</option>
-                      </select>
-                      <button
-                        type="button"
-                        class="download-button"
-                        @click=${this.downloadLyrics}
-                        title="Download Lyrics"
-                        aria-label="Download lyrics"
-                      >
-                        <svg
-                          xmlns="http://www.w3.org/2000/svg"
-                          width="16"
-                          height="16"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          class="lucide lucide-download-icon lucide-download"
-                        >
-                          <path d="M12 15V3" />
-                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                          <path d="m7 10 5 5 5-5" />
-                        </svg>
-                      </button>
-                    </div>`
-                  : nothing}
+                <div class="download-controls">
+                  <select
+                    class="format-select"
+                    @change=${(e: Event) => {
+                      this.downloadFormat = (e.target as HTMLSelectElement)
+                        .value as 'lrc' | 'ttml';
+                    }}
+                    .value=${this.downloadFormat}
+                    @click=${(e: Event) => e.stopPropagation()}
+                  >
+                    <option value="auto">Auto</option>
+                    <option value="lrc">LRC</option>
+                    <option value="ttml">TTML</option>
+                  </select>
+                  <button
+                    class="download-button"
+                    @click=${this.downloadLyrics}
+                    title="Download Lyrics"
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      class="lucide lucide-download-icon lucide-download"
+                    >
+                      <path d="M12 15V3" />
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <path d="m7 10 5 5 5-5" />
+                    </svg>
+                  </button>
+                </div>
               </div>
             `
           : ''}
-        ${keyed(this.lyrics, renderContent())}
+        ${renderContent()}
         ${!this.isLoading
           ? html`
               <footer class="lyrics-footer lyrics-line">
                 <div class="footer-content">
-                  <div class="source-info">
+                  <span
+                    class="source-info"
+                    style="display: flex; align-items: center; gap: 8px;"
+                  >
                     <b style="font-weight: 750;">Source</b> ${sourceLabel}
-                    ${this.renderSourceDetails()} ${this.renderContributors()}
                     ${(this.availableSources &&
                       this.availableSources.length > 1) ||
                     !this.hasFetchedAllProviders
                       ? html`
                           <button
-                            type="button"
                             class="download-button source-switch-btn"
                             title="Switch Lyrics Source"
-                            aria-label="Switch lyrics source"
+                            style="font-family: inherit; font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.2); background: transparent; cursor: pointer; color: #aaa; display: inline-flex; align-items: center;"
                             @click=${this.switchSource}
-                            ?disabled=${this.sourceSwitchPending}
-                            aria-busy=${this.sourceSwitchPending}
+                            ?disabled=${this.isFetchingAlternatives}
                           >
                             <svg
-                              class="source-switch-svg lucide lucide-arrow-down-up-icon lucide-arrow-down-up ${this
-                                .sourceSwitchPending
-                                ? 'is-loading'
-                                : ''}"
+                              class="source-switch-svg lucide lucide-arrow-down-up-icon lucide-arrow-down-up"
+                              style="margin-right: 4px;"
                               xmlns="http://www.w3.org/2000/svg"
                               width="12"
                               height="12"
@@ -10927,7 +6508,7 @@ export class AmLyrics extends LitElement {
                               stroke-linecap="round"
                               stroke-linejoin="round"
                             >
-                              ${this.sourceSwitchPending
+                              ${this.isFetchingAlternatives
                                 ? svg`<path
                                     d="M21 12a9 9 0 1 1-6.219-8.56"
                                   ></path>`
@@ -10937,27 +6518,22 @@ export class AmLyrics extends LitElement {
                                     ><path d="M17 4v16"></path>`}
                             </svg>
                             <span class="source-switch-label"
-                              >${this.sourceSwitchPending
-                                ? 'Searching...'
+                              >${this.isFetchingAlternatives
+                                ? 'Switching...'
                                 : 'Switch'}</span
                             >
                           </button>
                         `
                       : ''}
-                  </div>
+                  </span>
                   ${this.songwriters
                     ? html`<span
                         class="songwriters-info"
-                        style="margin-top: 4px; font-size: 0.9em;"
+                        style="margin-top: 4px; font-weight: normal; font-size: 0.9em;"
                       >
                         <b style="font-weight: 750;">Songwriters</b> ${this
                           .songwriters}
                       </span>`
-                    : ''}
-                  ${autoDisclaimer
-                    ? html`<span class="auto-disclaimer"
-                        >${autoDisclaimer}</span
-                      >`
                     : ''}
                   <span class="version-info" style="margin-top: 8px;">
                     <b style="font-weight: 750;">am-lyrics</b> v${VERSION} •

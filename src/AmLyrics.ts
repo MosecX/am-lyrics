@@ -10444,9 +10444,12 @@ export class AmLyrics extends LitElement {
               text = text.replace(/\s+$/, '');
             }
 
-            // Permitir animación de caracteres en line-synced si tiene emphasis/glow
+            // Para line-synced con emphasis/glow: renderizar con has-chars + finished
+            // para que el texto ya esté blanco, y solo corra el rise/glow de caracteres.
+            const isLineSyncedWithGlow =
+              groupLineSynced && (isGlowing || isGrowable);
             const animateSyllable =
-              isAnimatedByChar && (!groupLineSynced || isGlowing || isGrowable);
+              isAnimatedByChar && (!groupLineSynced || isLineSyncedWithGlow);
 
             let syllableContent: any = text;
 
@@ -10471,12 +10474,15 @@ export class AmLyrics extends LitElement {
               )}`;
             }
 
+            const isLineSyncedFinished = isLineSyncedWithGlow
+              ? ' finished'
+              : '';
             return html`<span
               class="lyrics-syllable${wordIsRTL
                 ? ' rtl-text'
                 : ''}${groupLineSynced ? ' line-synced' : ''}${animateSyllable
                 ? ' has-chars'
-                : ' no-chars'}"
+                : ' no-chars'}${isLineSyncedFinished}"
               ?data-word-boundary=${isLast && mainHasTrailingSpace[groupIdx]}
               ?data-leading-boundary=${isFirst && mainHasLeadingSpace[groupIdx]}
               data-start-time="${startTimeMs}"

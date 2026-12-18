@@ -5147,16 +5147,19 @@ export class AmLyrics extends LitElement {
     durationMs: number,
     background = false,
   ): 'none' | 'rise' | 'emphasis' {
-    // Native constructor RVA 0x2f483c–0x2f48e0 and draw gate 0x2f662f.
-    // 0x2f4080 detects Chinese/Japanese; Hangul is not part of that predicate.
-    // Keep connected RTL scripts intact in the browser renderer.
-    if (/[\u0590-\u08ff]/.test(text)) return 'none';
+    // Caracter rise/glow para la mayoría de palabras con cuerpo.
+    // Se excluyen solo conectores de una letra y palabras que duran
+    // poquísimo, donde el salto de carácter se ve apretado.
     const count = AmLyrics.segmentGraphemes(text.trim()).length;
     if (!count) return 'none';
     if (/[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff]/.test(text)) {
       return count > 1 ? 'rise' : 'none';
     }
-    return !background && durationMs > 1000 && count <= 7 ? 'emphasis' : 'none';
+    // Umbrales pulidos: permisivo pero sin conectores sueltos.
+    const MIN_CHARS = 2; // 1 letra (a, y, o) = sin efecto
+    const MIN_MS = 350; // menos de 350 ms = demasiado breve
+    if (count < MIN_CHARS || durationMs < MIN_MS) return 'none';
+    return 'emphasis';
   }
 
   private static overlapSegmenter = (Intl as any).Segmenter
@@ -5237,9 +5240,7 @@ export class AmLyrics extends LitElement {
           end,
           duration: end - start,
           hasNonSpace: text.length > 0,
-          mode: lineSynced
-            ? 'none'
-            : AmLyrics.characterMotionMode(text, end - start),
+          mode: AmLyrics.characterMotionMode(text, end - start),
           dir: AmLyrics.getTextDirection(text),
           hasRTL: AmLyrics.strongRTLRegex.test(text),
         };
@@ -8907,10 +8908,18 @@ export class AmLyrics extends LitElement {
       const staggerMs = ((duration * 1000) / count) * 0.4;
       const delayMs = cjk
         ? Math.min(staggerMs, 50, 200 / count)
-        : Math.min(staggerMs, 400);
+        : Math.min(staggerMs, 300);
       const hold = (2 * duration) / count;
-      const response = Math.min(3, duration);
-      const glow = cjk ? 0 : 0.4 * AmLyrics.clamp(duration - 1, 0, 1);
+      const response = cjk
+        ? Math.min(2.0, duration)
+        : Math.min(2.2, duration * 1.2);
+      const baseFactor = Math.max(0, Math.min(duration * 0.9, 1));
+      // Atenuación extra para palabras muy breves: evitan que se vean exageradas
+      const briefAttenuation = cjk
+        ? 1
+        : Math.max(0.25, Math.min(duration / 0.5, 1));
+      const emphasis = cjk ? 0 : 0.8 * baseFactor * briefAttenuation;
+      const glow = cjk ? 0 : 0.35 * baseFactor * briefAttenuation;
       const spanDuration = Math.max(hold + response * 2, cjk ? 3 : 0);
       const spanDurationMs = spanDuration * 1000;
       const glowSpanDurationMs = glow
@@ -10435,7 +10444,9 @@ export class AmLyrics extends LitElement {
               text = text.replace(/\s+$/, '');
             }
 
-            const animateSyllable = isAnimatedByChar && !groupLineSynced;
+            // Permitir animación de caracteres en line-synced si tiene emphasis/glow
+            const animateSyllable =
+              isAnimatedByChar && (!groupLineSynced || isGlowing || isGrowable);
 
             let syllableContent: any = text;
 

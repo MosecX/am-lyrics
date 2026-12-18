@@ -8361,15 +8361,20 @@ export class AmLyrics extends LitElement {
       parseFloat(syllable.getAttribute('data-duration') || '0') || 300;
     const charAnimationsMap = new Map<HTMLElement, string>();
     if (charSpans.length > 0) {
-      // Every glyph receives the same clock and moving edge. Only its fixed
-      // sampling offset differs. Keep explicit syllable timing for joined words.
-      AmLyrics.applyWipeShape(syllable, charSpans.length);
-      AmLyrics.ensureWordWipeGeometry(charSpans, charSpans.length);
-      const animation = `char-word-wipe ${syllableDurationMs}ms linear ${-elapsedTimeMs}ms both`;
-      charSpans.forEach(span => {
-        AmLyrics.applyWipeShape(span, charSpans.length);
-        charAnimationsMap.set(span, animation);
-      });
+      // line-synced: solo rise/glow, sin wipe de caracteres
+      if (syllable.classList.contains('line-synced')) {
+        // Skip character wipe for line-synced; rise/glow handled separately
+      } else {
+        // Every glyph receives the same clock and moving edge. Only its fixed
+        // sampling offset differs. Keep explicit syllable timing for joined words.
+        AmLyrics.applyWipeShape(syllable, charSpans.length);
+        AmLyrics.ensureWordWipeGeometry(charSpans, charSpans.length);
+        const animation = `char-word-wipe ${syllableDurationMs}ms linear ${-elapsedTimeMs}ms both`;
+        charSpans.forEach(span => {
+          AmLyrics.applyWipeShape(span, charSpans.length);
+          charAnimationsMap.set(span, animation);
+        });
+      }
     } else {
       // Syllable-level wipe for regular (non-growable) words without chars
       const wipeRatio = parseFloat(
